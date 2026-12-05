@@ -8,6 +8,7 @@ version = "0.1.0"
 description = "批量资料处理"
 requires-python = ">=3.10"
 dependencies = []
+authors = [{name = "罗之之"}]
 
 [project.scripts]
 document-route = "app.cli:main"
