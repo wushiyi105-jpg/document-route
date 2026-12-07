@@ -346,15 +346,15 @@ def main() -> None:
 
             page.set_viewport_size({"width": 1280, "height": 900})
             page.goto(base + "/app/sets/new", wait_until="networkidle")
-            page.locator('input[name="title"]').focus()
+            page.locator("#title").focus()
             page.keyboard.type("键盘录入合同汇编")
-            page.locator('input[name="supplier"]').focus()
+            page.locator("#supplier").focus()
             page.keyboard.type("键盘供应商")
-            page.locator('input[name="query"]').focus()
+            page.locator("#query").focus()
             page.keyboard.type("违约")
-            page.locator('textarea[name="pages"]').focus()
+            page.locator("#pages").focus()
             page.keyboard.type("第 1 页 逾期交付构成违约。")
-            page.locator('input[name="title"]').focus()
+            page.locator("#title").focus()
             keyboard_target = out / "18-keyboard-form-1280.png"
             page.screenshot(path=str(keyboard_target), full_page=True)
             keyboard_data = keyboard_target.read_bytes()
@@ -370,7 +370,7 @@ def main() -> None:
                     "keyboard_focus": True,
                 }
             )
-            page.locator('button[type="submit"]').focus()
+            page.locator('form[action="/app/sets/create"] button[type="submit"]').focus()
             page.keyboard.press("Enter")
             page.wait_for_url(re.compile(r"/app/sets/[a-f0-9]{12}$"), timeout=15000)
             keyboard_run = page.url.rsplit("/", 1)[-1]

@@ -180,7 +180,7 @@ def test_batch_import_keeps_same_name_identity_and_partial_failure():
     assert ("f1", 2, "f1:P2") in refs
     assert ("f2", 1, "f2:P1") in refs
     assert all(hit["file_name"] == "供应商甲.txt" for hit in result["hits"])
-    assert result["queued_pages"][2]["file_id"] == "f3"
+    assert result["queued_pages"]["f3"] == []
     assert "retry_b64" not in domain.export_result(result)["files"][2]
 
 
@@ -203,7 +203,7 @@ def test_batch_decode_error_and_retry_with_replacement():
 
 
 def test_batch_limits_and_all_failed_are_rejected():
-    with pytest.raises(ValueError, match="最多 20"):
+    with pytest.raises(ValueError, match="最多导入 20"):
         domain.create_batch(
             {"title": "t", "supplier": "s", "query": "x"},
             [{"filename": f"{i}.txt", "content": b"x"} for i in range(21)],
