@@ -64,6 +64,8 @@ padding:10px 15px;min-height:44px;background:var(--navy);color:#fff;text-decorat
 .btn.danger{border-color:#dfb1a8;background:#fff;color:var(--stamp)}
 .btn.small{padding:6px 11px;font-size:13px;border-radius:9px;min-height:36px}
 form{margin:0}
+.inline-form{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.inline-form input[type=file]{max-width:220px;font-size:12px;padding:6px}
 label{display:block;font-weight:650;margin:14px 0 6px}
 input,textarea,select{width:100%;border:1px solid #c9c2b2;border-radius:10px;background:#fff;padding:10px 12px;font:inherit;color:var(--ink)}
 textarea{resize:vertical;min-height:150px}
@@ -161,7 +163,7 @@ def page_landing(context: dict[str, Any]) -> str:
 <section class="hero"><div>
 <div class="eyebrow">Contract page routing</div>
 <h1>把违约条款定位到页码，<br>把判断依据留在同一条记录。</h1>
-<p class="lead">{e(domain.TAGLINE)} 粘贴多页合同，建立页级索引，按违约、赔偿、解除等词检索；判断、解释、生成和观察都绑定真实页码与原文片段。</p>
+<p class="lead">{e(domain.TAGLINE)} 批量导入多份合同文件，建立文件与页级索引，按违约、赔偿、解除等词检索；判断、解释、生成和观察都绑定真实文件、页序与原文片段。</p>
 <div class="actions"><a class="btn" href="/app/sets/new">新建合同汇编</a><a class="btn ghost" href="/app">进入工作台</a></div>
 <div class="pill-row"><span class="chip ok">本地规则零外发</span><span class="chip">服务端加密 Key</span><span class="chip">逐次确认</span><span class="chip">版本化迁移</span></div>
 </div><aside class="hero-card">
@@ -171,7 +173,7 @@ def page_landing(context: dict[str, Any]) -> str:
 <div class="metric"><span>高风险线索</span><b>{context['high_risk']}</b></div>
 </aside></section>
 <section class="grid g4">
-<div class="card"><h3>1 · 建页级索引</h3><p class="muted small">每页保留页码、标题、正文和命中词；结果可点回原页。</p></div>
+<div class="card"><h3>1 · 建文件与页索引</h3><p class="muted small">每个文件保留独立身份、解析状态和文件内页码；失败可重试。</p></div>
 <div class="card"><h3>2 · 判断</h3><p class="muted small">区分违约责任、付款、交付和解除线索，标出高风险与待核实项。</p></div>
 <div class="card"><h3>3 · 解释 / 生成</h3><p class="muted small">逐页说明为什么命中，并生成可编辑、可导出的定位说明。</p></div>
 <div class="card"><h3>4 · 观察</h3><p class="muted small">先列命中，再按实际页码读取原文，最后按工具结果收口。</p></div>
@@ -186,7 +188,7 @@ def page_workbench(context: dict[str, Any], runs: list[dict[str, Any]], pending:
         f'{e(item.get("hit_count"))} 条命中 · 高风险 {e(item.get("high_risk"))}</div></div>'
         f'<span class="chip">{e(item["id"])}</span></a>'
         for item in context["recent"]
-    ) or '<div class="empty">还没有合同汇编。先创建一条，粘贴合同页。</div>'
+    ) or '<div class="empty">还没有合同汇编。先创建一条，批量导入文件或粘贴合同页。</div>'
     high_rows = "".join(
         f'<tr><td><a href="/app/sets/{e(item["id"])}">{e(item.get("title"))}</a></td><td>{e(item.get("supplier"))}</td>'
         f'<td>{e(item.get("hit_count"))}</td><td><span class="chip bad">{e(item.get("high_risk"))} 条</span></td></tr>'
@@ -245,8 +247,20 @@ def page_new(error: str = "", form: dict[str, str] | None = None) -> str:
     form = form or {}
     err = f'<div class="notice bad" role="alert">{e(error)}</div>' if error else ""
     body = f"""
-<div class="section-head"><div><div class="eyebrow">New document set</div><h1>新建合同汇编</h1><p class="muted">每页之间用单独一行 <span class="mono">---</span> 分隔；页码按粘贴顺序生成。</p></div></div>
-{err}<form class="split" method="post" action="/app/sets/create">
+<div class="section-head"><div><div class="eyebrow">New document set</div><h1>新建合同汇编</h1><p class="muted">可批量导入多份 <span class="mono">.txt</span> / <span class="mono">.md</span> UTF-8 文件，也可逐页粘贴。文件内用单独一行 <span class="mono">---</span> 分页；每个文件保留独立身份、解析状态与文件内页码。</p></div></div>
+{err}
+<form class="card" method="post" action="/app/sets/import" enctype="multipart/form-data">
+<div class="section-head" style="margin-top:0"><h2>批量导入文件</h2><span class="chip">最多 20 份 · 单份 64 KiB</span></div>
+<div class="grid">
+<div><label for="batch-title">合同汇编名称</label><input id="batch-title" name="title" maxlength="120" required value="{e(form.get('title',''))}" placeholder="2026 年度供应商合同汇编"></div>
+<div><label for="batch-supplier">供应商</label><input id="batch-supplier" name="supplier" maxlength="120" required value="{e(form.get('supplier',''))}" placeholder="华东仓储服务有限公司"></div>
+<div><label for="batch-query">要找的条款</label><input id="batch-query" name="query" maxlength="200" required value="{e(form.get('query',''))}" placeholder="违约 赔偿 解除"></div>
+</div>
+<label for="batch-files">本地文件</label><input id="batch-files" name="files" type="file" accept=".txt,.md,text/plain,text/markdown" multiple required>
+<div class="hint">只支持 UTF-8 文本。同名文件仍保留各自的文件编号；损坏、超限或不支持的文件会进入失败队列，可逐项重试。</div>
+<button class="btn" type="submit" style="margin-top:16px">批量导入并建立索引</button>
+</form>
+<form class="split" method="post" action="/app/sets/create">
 <section class="card"><label for="title">合同汇编名称</label><input id="title" name="title" maxlength="120" required value="{e(form.get('title',''))}" placeholder="2026 年度供应商合同汇编">
 <label for="supplier">供应商</label><input id="supplier" name="supplier" maxlength="120" required value="{e(form.get('supplier',''))}" placeholder="华东仓储服务有限公司">
 <label for="query">要找的条款</label><input id="query" name="query" maxlength="200" required value="{e(form.get('query',''))}" placeholder="违约 赔偿 解除">
@@ -259,9 +273,51 @@ def page_new(error: str = "", form: dict[str, str] | None = None) -> str:
     return layout("新建合同汇编", body, active="/app/sets/new")
 
 
+def _file_queue(record_id: str, result: dict[str, Any]) -> str:
+    files = result.get("files", [])
+    if not files:
+        return ""
+    labels = {
+        "parsed": "已解析",
+        "unsupported": "不支持",
+        "too_large": "超限",
+        "decode_error": "编码失败",
+        "parse_error": "解析失败",
+    }
+    rows = ""
+    for item in files:
+        status = str(item.get("status", ""))
+        ok = status == "parsed"
+        operation = "—"
+        if not ok:
+            operation = (
+                f'<form method="post" action="/app/sets/{e(record_id)}/retry" enctype="multipart/form-data" class="inline-form">'
+                f'<input type="hidden" name="file_id" value="{e(item.get("file_id"))}">'
+                f'<input type="file" name="file" accept=".txt,.md,text/plain,text/markdown" aria-label="替换 {e(item.get("name"))}">'
+                f'<button class="btn small" type="submit">重试</button></form>'
+            )
+        rows += (
+            f'<tr><td class="mono">{e(item.get("file_id"))}</td><td>{e(item.get("name"))}</td>'
+            f'<td><span class="chip {"ok" if ok else "bad"}">{e(labels.get(status, status))}</span></td>'
+            f'<td>{e(item.get("pages"))}</td><td>{e(item.get("bytes"))}</td>'
+            f'<td class="small">{e(item.get("error") or "—")}</td><td>{operation}</td></tr>'
+        )
+    summary = result.get("file_summary", {})
+    failed = int(summary.get("failed") or 0)
+    notice = (
+        f'<div class="notice bad" role="status">{failed} 个文件未解析，已索引其余文件；可逐项重试。</div>'
+        if failed
+        else '<div class="notice good" role="status">全部文件已解析并进入索引。</div>'
+    )
+    return f"""<div class="card"><div class="section-head" style="margin-top:0"><h2>文件队列</h2>
+<span class="chip">{e(summary.get("total", len(files)))} 份 · 成功 {e(summary.get("parsed", 0))} · 失败 {e(failed)}</span></div>
+{notice}<div class="table-wrap"><table class="file-table"><thead><tr><th>编号</th><th>文件</th><th>状态</th><th>页数</th><th>字节</th><th>失败原因</th><th>重试</th></tr></thead><tbody>{rows}</tbody></table></div>
+<p class="tiny muted">重试可直接使用保存的失败原文；选择新文件则替换该文件身份后重新解析。成功文件不会重复导入。</p></div>"""
+
+
 def _hit_table(record_id: str, hits: list[dict[str, Any]]) -> str:
     rows = "".join(
-        f'<tr><td><a href="/app/sets/{e(record_id)}#page-{e(hit.get("page"))}">第 {e(hit.get("page"))} 页</a></td>'
+        f'<tr><td><a href="/app/sets/{e(record_id)}#page-{e(hit.get("page"))}">{e(hit.get("file_name"))} · 第 {e(hit.get("file_page"))} 页</a></td>'
         f'<td>{e(hit.get("clause_type"))}</td><td>{risk_chip(hit.get("risk"))}</td>'
         f'<td class="hit-snippet">{e(hit.get("snippet"))}</td>'
         f'<td class="small">{e("、".join(item.get("term", "") for item in hit.get("matched_terms", [])))}</td>'
@@ -269,7 +325,7 @@ def _hit_table(record_id: str, hits: list[dict[str, Any]]) -> str:
         for hit in hits
     ) or '<tr><td colspan="6" class="empty">当前检索词没有命中；换词或补页后重检。</td></tr>'
     return f"""<div class="card"><div class="section-head" style="margin-top:0"><h2>命中条款</h2><span class="chip">{len(hits)} 条</span></div>
-<div class="table-wrap"><table class="hit-table"><thead><tr><th>页码</th><th>条款类型</th><th>风险</th><th>原文片段</th><th>命中词</th><th>置信度</th></tr></thead><tbody>{rows}</tbody></table></div></div>"""
+<div class="table-wrap"><table class="hit-table"><thead><tr><th>文件 · 页</th><th>条款类型</th><th>风险</th><th>原文片段</th><th>命中词</th><th>置信度</th></tr></thead><tbody>{rows}</tbody></table></div></div>"""
 
 
 def page_detail(record: dict[str, Any], runs: list[dict[str, Any]], pendings: list[dict[str, Any]], message: str = "") -> str:
@@ -298,10 +354,11 @@ def page_detail(record: dict[str, Any], runs: list[dict[str, Any]], pendings: li
         page = int(item.get("page", 0))
         page_hits = [hit for hit in hits if int(hit.get("page", 0)) == page]
         heading = str(item.get("heading") or f"第 {page} 页")
-        page_title = heading if heading.startswith(f"第 {page} 页") else f"第 {page} 页 · {heading}"
+        file_label = f'{item.get("file_name", "粘贴正文")} · 第 {item.get("file_page", page)} 页'
+        page_title = f"{file_label} · {heading}" if heading and heading not in file_label else file_label
         page_cards += f"""<section class="page-card" id="page-{page}">
 <div class="section-head" style="margin:0 0 8px"><h3>{e(page_title)}</h3><span class="chip">{len(page_hits)} 条命中</span></div>
-<p class="tiny muted">{e(item.get("chars"))} 字符 · 检索词：{e("、".join(item.get("matched_terms", [])) or "无")} · 违约词：{e("、".join(item.get("breach_terms", [])) or "无")}</p>
+<p class="tiny muted"><span class="chip">{e(item.get("file_id"))}</span> 汇编第 {e(page)} 页 · {e(item.get("chars"))} 字符 · 检索词：{e("、".join(item.get("matched_terms", [])) or "无")} · 违约词：{e("、".join(item.get("breach_terms", [])) or "无")}</p>
 <pre class="page-text">{e(text)}</pre></section>"""
     body = f"""
 <div class="section-head"><div><div class="eyebrow">Document detail</div><h1>{e(result.get("title"))}</h1>
@@ -309,6 +366,7 @@ def page_detail(record: dict[str, Any], runs: list[dict[str, Any]], pendings: li
 <p class="muted">检索词：{e("、".join(result.get("terms", [])))} · {e(result.get("page_count"))} 页 · 命中 {e(result.get("hit_count"))} 条 · 高风险 {e(sum(1 for hit in hits if hit.get("risk") == "high"))} 条</p></div>
 <div class="actions"><a class="btn quiet small" href="/app/sets/{e(record["id"])}/export">导出 JSON</a><a class="btn ghost small" href="/app/sets">返回列表</a></div></div>
 {msg}<div class="pill-row">{checks}</div>
+{_file_queue(record["id"], result)}
 {pending_rows}
 <section class="card" style="margin-top:18px"><div class="section-head" style="margin-top:0"><h2>四项能力</h2><span class="small muted">本地模式零外发；BYOK 先预览再确认</span></div>
 <div class="actions">{capabilities}</div>
@@ -320,8 +378,8 @@ def page_detail(record: dict[str, Any], runs: list[dict[str, Any]], pendings: li
 <h3 style="margin-top:22px">定位说明</h3><form method="post" action="/app/sets/{e(record["id"])}/memo">
 <textarea name="memo" maxlength="5000" style="min-height:120px" placeholder="可粘贴生成结果，或写下复核结论。">{e(result.get("memo", ""))}</textarea><button class="btn quiet small" type="submit" style="margin-top:10px">保存说明</button></form>
 <p class="tiny muted">保存会提升记录版本；之前的确认单随即失效。</p></section>
-<aside class="card sticky"><h2>页级索引</h2><div class="table-wrap"><table><thead><tr><th>页</th><th>标题</th><th>字符</th><th>命中</th></tr></thead><tbody>
-{"".join(f'<tr><td><a href="#page-{e(item.get("page"))}">第 {e(item.get("page"))} 页</a></td><td>{e(item.get("heading"))}</td><td>{e(item.get("chars"))}</td><td>{e(sum(1 for hit in hits if int(hit.get("page", 0)) == int(item.get("page", 0))))}</td></tr>' for item in result.get("pages", []))}
+<aside class="card sticky"><h2>页级索引</h2><div class="table-wrap"><table><thead><tr><th>文件 · 页</th><th>标题</th><th>字符</th><th>命中</th></tr></thead><tbody>
+{"".join(f'<tr><td><a href="#page-{e(item.get("page"))}">{e(item.get("file_name"))} · 第 {e(item.get("file_page"))} 页</a></td><td>{e(item.get("heading"))}</td><td>{e(item.get("chars"))}</td><td>{e(sum(1 for hit in hits if int(hit.get("page", 0)) == int(item.get("page", 0))))}</td></tr>' for item in result.get("pages", []))}
 </tbody></table></div></aside></div>
 <section class="card" style="margin-top:18px"><div class="section-head" style="margin-top:0"><h2>逐页原文</h2><span class="small muted">每一条命中都能回到这里</span></div>{page_cards or '<div class="empty">没有页面内容</div>'}</section>
 <section class="card" style="margin-top:18px"><div class="section-head" style="margin-top:0"><h2>AI 运行</h2><a href="/app/ai?record_id={e(record["id"])}">全部</a></div>
@@ -345,7 +403,7 @@ def page_run(run: dict[str, Any]) -> str:
     body_text = f'<h3>正文</h3><pre>{e(output["body"])}</pre>' if output.get("body") else ""
     findings = output.get("findings") or []
     finding_rows = "".join(
-        f'<tr><td><a href="/app/sets/{e(run["record_id"])}#page-{e(item.get("page"))}">第 {e(item.get("page"))} 页</a></td>'
+        f'<tr><td><a href="/app/sets/{e(run["record_id"])}#page-{e(item.get("page"))}">{e(item.get("file_name") or "粘贴正文")} · 第 {e(item.get("file_page", item.get("page")))} 页</a></td>'
         f'<td>{e(item.get("clause_id"))}</td><td>{e(item.get("finding"))}</td><td class="mono tiny">{e(item.get("source_ref"))}</td></tr>'
         for item in findings
     )

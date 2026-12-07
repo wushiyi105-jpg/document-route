@@ -2,7 +2,7 @@
 
 ## 项目定位
 
-Document Route：供应商合同汇编的违约条款定位。版本以 `app/__init__.py` 和 `pyproject.toml` 为准，当前 `0.2.0`。
+Document Route：供应商合同汇编的违约条款定位。版本以 `app/__init__.py` 和 `pyproject.toml` 为准，当前 `0.3.0`。
 
 ## 标准入口
 

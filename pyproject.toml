@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "document-route"
-version = "0.2.0"
+version = "0.3.0"
 description = "供应商合同汇编的违约条款定位、四项模型能力与逐次确认工作台"
 readme = "README.md"
 license = {file = "LICENSE"}

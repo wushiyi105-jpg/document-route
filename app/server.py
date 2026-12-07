@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.parse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,6 +14,7 @@ from app.store import Store
 
 STORE: Store | None = None
 MAX_BODY = 1_048_576
+MAX_UPLOAD_BODY = 5_242_880
 
 
 def _default_db() -> Path:
@@ -31,6 +33,44 @@ def _form(raw: bytes) -> dict[str, str]:
         raise ValueError("表单超过 1 MiB 上限")
     parsed = urllib.parse.parse_qs(raw.decode("utf-8", "replace"), keep_blank_values=True)
     return {key: values[-1] for key, values in parsed.items()}
+
+
+def _multipart(raw: bytes, content_type: str) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    marker = "boundary="
+    if marker not in content_type:
+        raise ValueError("multipart 请求缺少 boundary")
+    boundary = content_type.split(marker, 1)[1].split(";", 1)[0].strip().strip('"')
+    if not boundary:
+        raise ValueError("multipart boundary 为空")
+    form: dict[str, str] = {}
+    files: list[dict[str, Any]] = []
+    delimiter = b"--" + boundary.encode("ascii", "ignore")
+    for part in raw.split(delimiter):
+        if not part or part in {b"--\r\n", b"--", b"\r\n"}:
+            continue
+        if part.startswith(b"\r\n"):
+            part = part[2:]
+        head, sep, body = part.partition(b"\r\n\r\n")
+        if not sep:
+            continue
+        if body.endswith(b"\r\n"):
+            body = body[:-2]
+        headers: dict[str, str] = {}
+        for line in head.decode("utf-8", "replace").split("\r\n"):
+            if ":" in line:
+                key, value = line.split(":", 1)
+                headers[key.strip().lower()] = value.strip()
+        disposition = headers.get("content-disposition", "")
+        match = re.search(r'name="([^"]*)"', disposition)
+        if not match:
+            continue
+        name = match.group(1)
+        filename = re.search(r'filename="([^"]*)"', disposition)
+        if filename:
+            files.append({"field": name, "filename": filename.group(1), "content": body})
+        else:
+            form[name] = body.decode("utf-8", "replace")
+    return form, files
 
 
 def _redirect(location: str) -> tuple[int, dict[str, str], bytes]:
@@ -62,7 +102,7 @@ def export_payload(store: Store, record: dict[str, Any]) -> dict[str, Any]:
             "created_at": record["created_at"],
             "updated_at": record["updated_at"],
             "supplier": record["payload"].get("supplier"),
-            "result": record["result"],
+            "result": domain.export_result(record["result"]),
         },
         "context": domain.pack_context(store.list(kind=domain.KIND, limit=500)),
         "runs": [
@@ -118,10 +158,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         try:
             length = int(self.headers.get("Content-Length", "0") or 0)
-            if length > MAX_BODY:
-                raise ValueError("请求体超过 1 MiB 上限")
+            content_type = self.headers.get("Content-Type", "")
+            limit = MAX_UPLOAD_BODY if content_type.startswith("multipart/form-data") else MAX_BODY
+            if length > limit:
+                raise ValueError(f"请求体超过 {limit} 字节上限")
             raw = self.rfile.read(length)
-            status, headers, body = self.route_post(_form(raw))
+            if content_type.startswith("multipart/form-data"):
+                form, files = _multipart(raw, content_type)
+            else:
+                form, files = _form(raw), []
+            status, headers, body = self.route_post(form, files)
         except LookupError as exc:
             status, headers, body = _html(404, ui.page_empty(str(exc)))
         except Exception as exc:
@@ -215,10 +261,49 @@ class Handler(BaseHTTPRequestHandler):
             return _html(200, ui.page_pending(pending, record))
         raise LookupError("页面不存在")
 
-    def route_post(self, form: dict[str, str]) -> tuple[int, dict[str, str], bytes]:
+    def route_post(
+        self, form: dict[str, str], files: list[dict[str, Any]] | None = None
+    ) -> tuple[int, dict[str, str], bytes]:
         store = get_store()
         path = urllib.parse.urlsplit(self.path).path.rstrip("/") or "/"
         parts = path.strip("/").split("/")
+        uploads = [
+            {"filename": item["filename"], "content": item["content"]}
+            for item in (files or [])
+            if item.get("field", "files") == "files"
+        ]
+        if path == "/app/sets/import":
+            try:
+                result = domain.create_batch(form, uploads)
+            except ValueError as exc:
+                return _html(400, ui.page_new(str(exc), form))
+            item = store.save(
+                domain.KIND,
+                {key: form.get(key, "") for key in ("title", "supplier", "query", "files")},
+                result,
+            )
+            return _redirect(f"/app/sets/{item['id']}")
+        if len(parts) == 4 and parts[:2] == ["app", "sets"] and parts[3] == "retry":
+            record = _record_or_404(store, parts[2])
+            replacement = next(
+                (
+                    {"filename": item["filename"], "content": item["content"]}
+                    for item in (files or [])
+                    if item.get("field", "file") == "file"
+                ),
+                None,
+            )
+            try:
+                result = domain.retry_file(record, form.get("file_id", ""), replacement)
+                item = store.update_result(record["id"], result, record["version"])
+                return _redirect(f"/app/sets/{item['id']}?message=" + urllib.parse.quote("失败文件已重试"))
+            except (ValueError, RuntimeError) as exc:
+                return _html(
+                    400,
+                    ui.page_detail(
+                        record, store.list_runs(record["id"]), store.list_pending(record["id"]), str(exc)
+                    ),
+                )
         if path == "/app/sets/create":
             try:
                 result = domain.create(form)

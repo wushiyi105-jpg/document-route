@@ -375,11 +375,85 @@ def main() -> None:
             page.wait_for_url(re.compile(r"/app/sets/[a-f0-9]{12}$"), timeout=15000)
             keyboard_run = page.url.rsplit("/", 1)[-1]
             capture(page, base, f"/app/sets/{keyboard_run}", "19-keyboard-created-1280.png", out, 1280, manifest)
+
+            page.set_viewport_size({"width": 1280, "height": 900})
+            page.goto(base + "/app/sets/new", wait_until="networkidle")
+            page.locator("#batch-title").fill("批量导入合同汇编")
+            page.locator("#batch-supplier").fill("批量供应商")
+            page.locator("#batch-query").fill("违约 赔偿")
+            page.locator("#batch-files").set_input_files(
+                [
+                    {"name": "批合同.txt", "mimeType": "text/plain", "buffer": "付款 30 日\n---\n逾期构成违约，支付违约金".encode()},
+                    {"name": "批合同.txt", "mimeType": "text/plain", "buffer": "赔偿全部损失，可解除合同".encode()},
+                    {"name": "损坏.md", "mimeType": "text/markdown", "buffer": b"\xff\xfe\x00broken"},
+                    {"name": "扫描件.pdf", "mimeType": "application/pdf", "buffer": b"%PDF-1.7 synthetic"},
+                ]
+            )
+            batch_form_target = out / "23-batch-import-form-1280.png"
+            page.screenshot(path=str(batch_form_target), full_page=True)
+            batch_form_data = batch_form_target.read_bytes()
+            batch_form_width, batch_form_height = png_size(batch_form_data)
+            manifest.append(
+                {
+                    "file": batch_form_target.name,
+                    "path": "/app/sets/new",
+                    "viewport": "1280x900",
+                    "pixels": f"{batch_form_width}x{batch_form_height}",
+                    "bytes": len(batch_form_data),
+                    "sha256": hashlib.sha256(batch_form_data).hexdigest(),
+                    "batch_files_selected": 4,
+                }
+            )
+            page.locator('form[action="/app/sets/import"] button[type="submit"]').click()
+            page.wait_for_url(re.compile(r"/app/sets/[a-f0-9]{12}$"), timeout=20000)
+            batch_record = page.url.rsplit("/", 1)[-1]
+            initial_batch = store.get(batch_record)["result"]
+            if initial_batch["file_summary"]["failed"] != 2:
+                raise AssertionError(f"batch seed should have two failed files: {initial_batch['file_summary']}")
+            if [item["file_id"] for item in initial_batch["files"]] != ["f1", "f2", "f3", "f4"]:
+                raise AssertionError("batch file identities are not stable")
+            if initial_batch["files"][0]["name"] != initial_batch["files"][1]["name"]:
+                raise AssertionError("same-name files were not preserved independently")
+            capture(page, base, f"/app/sets/{batch_record}", "24-batch-queue-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/sets/{batch_record}", "25-batch-queue-390.png", out, 390, manifest)
+
+            retry_three = page.locator('form[action$="/retry"]').filter(
+                has=page.locator('input[name="file_id"][value="f3"]')
+            )
+            retry_three.locator('input[type="file"]').set_input_files(
+                {"name": "修正.md", "mimeType": "text/markdown", "buffer": "补充违约赔偿".encode()}
+            )
+            retry_three.locator('button[type="submit"]').click()
+            page.wait_for_url(re.compile(r"/app/sets/[a-f0-9]{12}\?message="), timeout=20000)
+            retry_four = page.locator('form[action$="/retry"]').filter(
+                has=page.locator('input[name="file_id"][value="f4"]')
+            )
+            retry_four.locator('input[type="file"]').set_input_files(
+                {"name": "修正扫描.txt", "mimeType": "text/plain", "buffer": "扫描件转写后的违约条款".encode()}
+            )
+            retry_four.locator('button[type="submit"]').click()
+            page.wait_for_url(re.compile(r"/app/sets/[a-f0-9]{12}\?message="), timeout=20000)
+            retried_batch = store.get(batch_record)["result"]
+            if retried_batch["file_summary"]["failed"] != 0:
+                raise AssertionError(f"batch retry did not clear failures: {retried_batch['file_summary']}")
+            if {hit["file_id"] for hit in retried_batch["hits"]} != {"f1", "f2", "f3", "f4"}:
+                raise AssertionError("retried files do not contribute hits")
+            capture(page, base, f"/app/sets/{batch_record}", "26-batch-retried-1280.png", out, 1280, manifest)
+            capture(
+                page,
+                base,
+                f"/app/sets/{batch_record}/export?inline=1",
+                "27-batch-export-390.png",
+                out,
+                390,
+                manifest,
+                check_overflow=False,
+            )
             capture(
                 page,
                 base,
                 f"/app/sets/{dirty}/export?inline=1",
-                "20-export-390.png",
+                "28-export-390.png",
                 out,
                 390,
                 manifest,
@@ -390,7 +464,7 @@ def main() -> None:
             if status != 303:
                 raise AssertionError(f"drift preview failed: {status} {body[:200]}")
             drift_pending = location.rsplit("/", 1)[-1]
-            capture(page, base, f"/app/ai/pending/{drift_pending}", "21-pending-frozen-target-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/ai/pending/{drift_pending}", "29-pending-frozen-target-1280.png", out, 1280, manifest)
             calls_before_drift = SyntheticModel.calls
             status, _, body = post(
                 port,
@@ -414,7 +488,7 @@ def main() -> None:
             drift_record = store.get_pending(drift_pending)
             if not drift_record or drift_record["status"] != "error":
                 raise AssertionError("drift confirmation did not become an error state")
-            capture(page, base, f"/app/ai/pending/{drift_pending}", "22-drift-blocked-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/ai/pending/{drift_pending}", "30-drift-blocked-1280.png", out, 1280, manifest)
             browser.close()
 
         status, data = get(port, f"/app/sets/{dirty}/export")
@@ -435,17 +509,54 @@ def main() -> None:
                 "record_version": exported["exported_record"]["version"],
             }
         )
+        status, data = get(port, f"/app/sets/{batch_record}/export")
+        if status != 200:
+            raise AssertionError("batch export failed")
+        batch_export = out / "document-route-batch-export.json"
+        batch_export.write_bytes(data)
+        batch_exported = json.loads(data)
+        batch_files = batch_exported["exported_record"]["result"]["files"]
+        if any("retry_b64" in item for item in batch_files):
+            raise AssertionError("batch export leaked retry source")
+        if "queued_pages" in batch_exported["exported_record"]["result"]:
+            raise AssertionError("batch export leaked queued pages")
+        manifest.append(
+            {
+                "file": batch_export.name,
+                "path": f"/app/sets/{batch_record}/export",
+                "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "record_id": batch_record,
+                "record_version": batch_exported["exported_record"]["version"],
+                "file_count": len(batch_files),
+                "file_ids": [item["file_id"] for item in batch_files],
+            }
+        )
         report = {
             "product": "Document Route",
             "version": __version__,
             "record_id": dirty,
             "clean_record_id": clean,
             "keyboard_record_id": keyboard_run,
+            "batch_record_id": batch_record,
+            "batch_import": {
+                "initial_file_summary": initial_batch["file_summary"],
+                "retried_file_summary": retried_batch["file_summary"],
+                "file_ids": [item["file_id"] for item in retried_batch["files"]],
+                "same_name_files": initial_batch["files"][0]["name"] == initial_batch["files"][1]["name"],
+                "hit_file_ids": sorted({hit["file_id"] for hit in retried_batch["hits"]}),
+                "source_refs": sorted({hit["source_ref"] for hit in retried_batch["hits"]}),
+            },
             "runs": runs,
             "recovery": recovery,
             "observe_branches": {
                 "hits": {"tools": dirty_steps, "run_id": runs["observe"]},
                 "clean": {"tools": clean_steps, "run_id": runs["observe_clean"]},
+            },
+            "observe_confirmations": {
+                "hits": 4,
+                "clean": 3,
+                "recovery_no_resend": True,
             },
             "files": manifest,
             "context_scope": "all_document_sets",

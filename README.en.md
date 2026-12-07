@@ -2,13 +2,15 @@
 
 A local workbench for locating breach, damages and termination clauses in a supplier contract compilation.
 
-Version **0.2.0**. This is a complete product slice, not a formal approval.
+Version **0.3.0**. This is a complete product slice, not a formal approval.
 
 ## What it does
 
+- Batch-import up to 20 UTF-8 `.txt` / `.md` files, each up to 64 KiB; each file keeps its own `file_id`, including duplicate names.
+- Track a file queue with parse status, page count, bytes and failure reason; partial failures still index successful files and can be retried per file.
 - Paste a multi-page contract, one page per block separated by `---`.
 - Build a page-level index and search for terms such as breach, damages or termination.
-- See the page number, clause type, risk, source snippet and a `P{n}` reference for every hit.
+- See the file identity, file page, clause type, risk, source snippet and an `f1:P2` reference for every hit.
 - Run four model capabilities: judge, explain, generate and observe.
 - Keep the page text, hit, AI run, memo and export attached to one versioned record.
 
@@ -41,6 +43,6 @@ CI runs lint, pytest on Python 3.10 and 3.12, demo, wheel and Chromium UI eviden
 
 ## Limits
 
-Page numbers follow paste order, not the printed page numbers of an original PDF. A keyword hit is not a legal conclusion. This is a local single-user app with no login, team roles or remote sharing. Export includes contract text and run metadata, never the API key. The UI list caps at 500 rows and has not had a full WCAG or screen-reader audit.
+Page numbers follow per-file text pagination or paste order, not printed page numbers of an original PDF; no OCR is performed. A keyword hit is not a legal conclusion. This is a local single-user app with no login, team roles or remote sharing. Export includes contract text and run metadata, never the API key. The UI list caps at 500 rows and has not had a full WCAG or screen-reader audit.
 
 Author: 罗之之 · GitHub @wushiyi105-jpg · 15071889700

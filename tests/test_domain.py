@@ -23,7 +23,7 @@ def test_page_number_is_preserved_and_hit_is_classified():
     assert result["hit_count"] == 1
     hit = result["hits"][0]
     assert hit["page"] == 2
-    assert hit["source_ref"] == "P2"
+    assert hit["source_ref"] == "f1:P2"
     assert hit["clause_type"] == "违约责任"
     assert hit["risk"] == "high"
     assert hit["confidence"] == 0.88
@@ -50,8 +50,9 @@ def test_no_hit_is_explicitly_needs_review():
     result = make(query="惩罚性赔偿")
     assert result["hits"] == []
     assert result["status"] == "needs_review"
-    assert result["checks"][1]["ok"] is False
-    assert "未命中" in result["checks"][1]["detail"]
+    hit_check = next(item for item in result["checks"] if item["key"] == "hits")
+    assert hit_check["ok"] is False
+    assert "未命中" in hit_check["detail"]
 
 
 def test_research_preserves_pages_and_recomputes_hits():
@@ -85,7 +86,7 @@ def test_local_capabilities_use_real_pages():
     assert "第 2 页" in explain["body"]
     generated = domain.local_output("generate", record, [record])
     assert generated["editable"] is True
-    assert "[P2]" in generated["body"]
+    assert "[f1:P2]" in generated["body"]
     assert generated["suggestions"][0]["page"] == 2
 
 
@@ -151,3 +152,70 @@ def test_pack_context_and_demo_are_end_to_end():
     demo = domain.demo()
     assert demo["created"]["hit_count"] == 1
     assert demo["action"]["query"] == "解除 终止"
+
+
+def _uploads():
+    return [
+        {"filename": "c:\\fake\\供应商甲.txt", "content": "付款 30 日\n---\n逾期构成违约，支付违约金".encode()},
+        {"filename": "供应商甲.txt", "content": "赔偿全部损失，解除合同".encode()},
+        {"filename": "扫描件.pdf", "content": b"%PDF-1.7 fake"},
+    ]
+
+
+def test_batch_import_keeps_same_name_identity_and_partial_failure():
+    result = domain.create_batch(
+        {"title": "批量汇编", "supplier": "供应商甲", "query": "违约 赔偿 解除"}, _uploads()
+    )
+    assert result["import_mode"] == "batch"
+    assert result["status"] == "needs_review"
+    summary = result["file_summary"]
+    assert (summary["total"], summary["parsed"], summary["failed"], summary["pages"]) == (3, 2, 1, 3)
+    assert summary["statuses"] == {"parsed": 2, "unsupported": 1}
+    assert summary["bytes"] == sum(len(item["content"]) for item in _uploads())
+    assert [item["file_id"] for item in result["files"]] == ["f1", "f2", "f3"]
+    assert [item["name"] for item in result["files"]] == ["供应商甲.txt", "供应商甲.txt", "扫描件.pdf"]
+    assert result["files"][2]["status"] == "unsupported"
+    assert result["files"][2]["error"]
+    refs = {(hit["file_id"], hit["file_page"], hit["source_ref"]) for hit in result["hits"]}
+    assert ("f1", 2, "f1:P2") in refs
+    assert ("f2", 1, "f2:P1") in refs
+    assert all(hit["file_name"] == "供应商甲.txt" for hit in result["hits"])
+    assert result["queued_pages"][2]["file_id"] == "f3"
+    assert "retry_b64" not in domain.export_result(result)["files"][2]
+
+
+def test_batch_decode_error_and_retry_with_replacement():
+    uploads = [
+        {"filename": "ok.txt", "content": "违约赔偿条款".encode()},
+        {"filename": "bad.md", "content": b"\xff\xfe\x00broken"},
+    ]
+    result = domain.create_batch({"title": "重试汇编", "supplier": "供应商乙", "query": "违约"}, uploads)
+    assert result["files"][1]["status"] == "decode_error"
+    record = {"id": "batch1", "result": result}
+    with pytest.raises(ValueError, match="只有失败文件"):
+        domain.retry_file(record, "f1", None)
+    fixed = domain.retry_file(record, "f2", {"filename": "bad.md", "content": "补充违约赔偿".encode()})
+    assert fixed["file_summary"]["parsed"] == 2
+    assert fixed["file_summary"]["failed"] == 0
+    assert fixed["files"][1]["sha256"] != result["files"][1]["sha256"]
+    assert {hit["file_id"] for hit in fixed["hits"]} == {"f1", "f2"}
+    assert "queued_pages" not in domain.export_result(fixed)
+
+
+def test_batch_limits_and_all_failed_are_rejected():
+    with pytest.raises(ValueError, match="最多 20"):
+        domain.create_batch(
+            {"title": "t", "supplier": "s", "query": "x"},
+            [{"filename": f"{i}.txt", "content": b"x"} for i in range(21)],
+        )
+    with pytest.raises(ValueError, match="没有可索引"):
+        domain.create_batch(
+            {"title": "t", "supplier": "s", "query": "x"},
+            [{"filename": "a.pdf", "content": b"x"}, {"filename": "b.docx", "content": b"x"}],
+        )
+    too_large = domain.create_batch(
+        {"title": "t", "supplier": "s", "query": "x"},
+        [{"filename": "big.txt", "content": b"x" * 65537}, {"filename": "ok.txt", "content": b"x"}],
+    )
+    assert too_large["files"][0]["status"] == "too_large"
+    assert too_large["files"][1]["status"] == "parsed"

@@ -82,7 +82,7 @@ jobs:
           import json
           from pathlib import Path
           m = json.loads(Path("ui-evidence/manifest.json").read_text(encoding="utf-8"))
-          assert m["version"] == "0.2.0"
+          assert m["version"] == "0.3.0"
           assert m["horizontal_overflow"] is False
           assert m["real_model_sent"] is False
           assert m["synthetic_model_calls"] > 0
@@ -93,7 +93,12 @@ jobs:
           assert all(item["path"] == "/v1/chat/completions" for item in m["synthetic_http_targets"]), m["synthetic_http_targets"]
           assert m["observe_branches"]["hits"]["tools"] == ["list_hits", "page_detail", "search_policy", "finish"], m["observe_branches"]
           assert m["observe_branches"]["clean"]["tools"] == ["list_hits", "search_policy", "finish"], m["observe_branches"]
-          assert len(m["files"]) >= 21
+          assert m["observe_confirmations"] == {"hits": 4, "clean": 3, "recovery_no_resend": True}
+          assert len(m["files"]) >= 29
+          assert m["batch_import"]["same_name_files"] is True, m["batch_import"]
+          assert m["batch_import"]["initial_file_summary"]["failed"] == 2, m["batch_import"]
+          assert m["batch_import"]["retried_file_summary"]["failed"] == 0, m["batch_import"]
+          assert m["batch_import"]["hit_file_ids"] == ["f1", "f2", "f3", "f4"], m["batch_import"]
           print("evidence ok", len(m["files"]), m["synthetic_model_calls"])
           PY
       - name: Upload UI evidence

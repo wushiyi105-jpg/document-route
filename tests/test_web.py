@@ -24,6 +24,28 @@ def request(port, method, path, data=None):
     return result
 
 
+def request_multipart(port, path, fields, files):
+    boundary = "----document-route-test"
+    lines = []
+    for key, value in fields.items():
+        lines.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{key}\"\r\n\r\n{value}\r\n".encode())
+    for key, filename, content in files:
+        lines.append(
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"{key}\"; filename=\"{filename}\"\r\n"
+            "Content-Type: text/plain\r\n\r\n".encode()
+            + content
+            + b"\r\n"
+        )
+    body = b"".join(lines) + f"--{boundary}--\r\n".encode()
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    conn.request("POST", path, body=body, headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    response = conn.getresponse()
+    raw = response.read()
+    result = response.status, dict(response.getheaders()), raw
+    conn.close()
+    return result
+
+
 @pytest.fixture
 def live(tmp_path):
     store = Store(tmp_path / "app.db")
@@ -60,7 +82,7 @@ def test_health_landing_help_and_version(live):
     assert b'"schema_version": 3' in body
     status, _, body = request(port, "GET", "/")
     assert status == 200 and b"Document Route" in body
-    assert b"Document Route 0.2.0" in body
+    assert b"Document Route 0.3.0" in body
     status, _, body = request(port, "GET", "/help")
     assert status == 200 and "键盘".encode() in body
     status, _, body = request(port, "GET", "/app/settings")
@@ -82,6 +104,65 @@ def test_create_detail_pages_and_export_without_key(live):
     assert headers["Content-Type"].startswith("application/json")
     assert b'"key_material_included": false' in body
     assert b"sk-" not in body
+
+
+def test_multipart_import_queue_and_retry(live):
+    port, store = live
+    fields = {"title": "批量合同", "supplier": "供应商甲", "query": "违约 赔偿"}
+    files = [
+        ("files", "合同甲.txt", "付款 30 日\n---\n逾期构成违约，支付违约金".encode()),
+        ("files", "合同甲.txt", "赔偿全部损失".encode()),
+        ("files", "扫描件.pdf", b"%PDF-1.7 synthetic"),
+    ]
+    status, headers, body = request_multipart(port, "/app/sets/import", fields, files)
+    assert status == 303, body[:500]
+    rid = headers["Location"].rsplit("/", 1)[-1]
+    record = store.get(rid)
+    result = record["result"]
+    assert result["import_mode"] == "batch"
+    assert result["file_summary"]["total"] == 3
+    assert result["file_summary"]["failed"] == 1
+    assert [item["file_id"] for item in result["files"]] == ["f1", "f2", "f3"]
+    assert result["files"][0]["name"] == "合同甲.txt"
+    assert result["files"][1]["name"] == "合同甲.txt"
+    assert result["hits"][0]["source_ref"] == "f1:P2"
+    status, _, page = request(port, "GET", f"/app/sets/{rid}")
+    assert status == 200
+    assert "文件队列".encode() in page
+    assert "扫描件.pdf".encode() in page
+    assert "不支持".encode() in page
+    assert "合同甲.txt · 第 2 页".encode() in page
+    status, _, exported = request(port, "GET", f"/app/sets/{rid}/export")
+    assert b'"retry_b64"' not in exported
+    assert b'"queued_pages"' not in exported
+    assert b'"file_id": "f1"' in exported
+    status, headers, body = request_multipart(
+        port,
+        f"/app/sets/{rid}/retry",
+        {"file_id": "f3"},
+        [("file", "修正.txt", "违约赔偿已补充".encode())],
+    )
+    assert status == 303, body[:500]
+    fixed = store.get(rid)["result"]
+    assert fixed["file_summary"]["failed"] == 0
+    assert fixed["files"][2]["name"] == "修正.txt"
+    assert {hit["file_id"] for hit in fixed["hits"]} == {"f1", "f2", "f3"}
+
+
+def test_retry_rejects_successful_file(live):
+    port, store = live
+    fields = {"title": "批量合同", "supplier": "供应商甲", "query": "违约"}
+    status, headers, _ = request_multipart(
+        port,
+        "/app/sets/import",
+        fields,
+        [("files", "a.txt", "违约赔偿".encode())],
+    )
+    assert status == 303
+    rid = headers["Location"].rsplit("/", 1)[-1]
+    status, _, body = request_multipart(port, f"/app/sets/{rid}/retry", {"file_id": "f1"}, [])
+    assert status == 400
+    assert "只有失败文件".encode() in body
 
 
 def test_form_validation_returns_400(live):
