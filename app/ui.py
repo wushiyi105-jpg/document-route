@@ -73,6 +73,7 @@ th,td{text-align:left;padding:11px 10px;border-bottom:1px solid var(--line);vert
 th{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);font-weight:750}
 tr:last-child td{border-bottom:0}
 .table-wrap{width:100%;overflow-x:auto}
+.run-table th,.run-table td{white-space:nowrap;overflow-wrap:normal;word-break:normal}
 .meter{height:12px;border-radius:99px;background:#e7e1d3;overflow:hidden}
 .meter>span{display:block;height:100%;background:linear-gradient(90deg,var(--navy),#4a7d91)}
 .kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
@@ -216,7 +217,7 @@ def page_workbench(context: dict[str, Any], runs: list[dict[str, Any]], pending:
 <section class="card" style="margin-top:22px"><div class="section-head" style="margin-top:0"><h2>高风险线索</h2><a href="/app/sets">查看全部</a></div>
 <div class="table-wrap"><table><thead><tr><th>汇编</th><th>供应商</th><th>命中</th><th>高风险</th></tr></thead><tbody>{high_rows}</tbody></table></div></section>
 <section class="card" style="margin-top:22px"><div class="section-head" style="margin-top:0"><h2>最近 AI 运行</h2><a href="/app/ai">全部记录</a></div>
-<div class="table-wrap"><table><thead><tr><th>能力</th><th>提供方</th><th>模型</th><th>时间</th></tr></thead><tbody>{run_rows}</tbody></table></div></section>"""
+<div class="table-wrap"><table class="run-table"><thead><tr><th>能力</th><th>提供方</th><th>模型</th><th>时间</th></tr></thead><tbody>{run_rows}</tbody></table></div></section>"""
     return layout("工作台", body, active="/app")
 
 
@@ -296,8 +297,10 @@ def page_detail(record: dict[str, Any], runs: list[dict[str, Any]], pendings: li
     for item, text in zip(result.get("pages", []), result.get("pages_content", []), strict=False):
         page = int(item.get("page", 0))
         page_hits = [hit for hit in hits if int(hit.get("page", 0)) == page]
+        heading = str(item.get("heading") or f"第 {page} 页")
+        page_title = heading if heading.startswith(f"第 {page} 页") else f"第 {page} 页 · {heading}"
         page_cards += f"""<section class="page-card" id="page-{page}">
-<div class="section-head" style="margin:0 0 8px"><h3>第 {page} 页 · {e(item.get("heading"))}</h3><span class="chip">{len(page_hits)} 条命中</span></div>
+<div class="section-head" style="margin:0 0 8px"><h3>{e(page_title)}</h3><span class="chip">{len(page_hits)} 条命中</span></div>
 <p class="tiny muted">{e(item.get("chars"))} 字符 · 检索词：{e("、".join(item.get("matched_terms", [])) or "无")} · 违约词：{e("、".join(item.get("breach_terms", [])) or "无")}</p>
 <pre class="page-text">{e(text)}</pre></section>"""
     body = f"""
@@ -322,7 +325,7 @@ def page_detail(record: dict[str, Any], runs: list[dict[str, Any]], pendings: li
 </tbody></table></div></aside></div>
 <section class="card" style="margin-top:18px"><div class="section-head" style="margin-top:0"><h2>逐页原文</h2><span class="small muted">每一条命中都能回到这里</span></div>{page_cards or '<div class="empty">没有页面内容</div>'}</section>
 <section class="card" style="margin-top:18px"><div class="section-head" style="margin-top:0"><h2>AI 运行</h2><a href="/app/ai?record_id={e(record["id"])}">全部</a></div>
-<div class="table-wrap"><table><thead><tr><th>能力</th><th>提供方</th><th>模型</th><th>tokens</th><th>时间</th></tr></thead><tbody>{runs_rows}</tbody></table></div></section>"""
+<div class="table-wrap"><table class="run-table"><thead><tr><th>能力</th><th>提供方</th><th>模型</th><th>tokens</th><th>时间</th></tr></thead><tbody>{runs_rows}</tbody></table></div></section>"""
     return layout(result.get("title", "合同汇编"), body, active="/app/sets")
 
 
@@ -333,7 +336,7 @@ def page_ai(runs: list[dict[str, Any]]) -> str:
         for run in runs
     ) or '<tr><td colspan="7" class="empty">还没有 AI 运行</td></tr>'
     body = f"""<div class="section-head"><div><div class="eyebrow">Audit trail</div><h1>AI 记录</h1><p class="muted">本地与 BYOK 运行都在这里；确认前的请求在待确认页。</p></div></div>
-<div class="card"><div class="table-wrap"><table><thead><tr><th>能力</th><th>合同汇编</th><th>提供方</th><th>模型</th><th>输入 / 输出 tokens</th><th>延迟</th><th>时间</th></tr></thead><tbody>{rows}</tbody></table></div></div>"""
+<div class="card"><div class="table-wrap"><table class="run-table"><thead><tr><th>能力</th><th>合同汇编</th><th>提供方</th><th>模型</th><th>输入 / 输出 tokens</th><th>延迟</th><th>时间</th></tr></thead><tbody>{rows}</tbody></table></div></div>"""
     return layout("AI 记录", body, active="/app/ai")
 
 
@@ -474,3 +477,4 @@ def page_help() -> str:
 def page_empty(message: str = "页面不存在") -> str:
     body = f'<div class="card empty"><h1>{e(message)}</h1><p>检查地址，或回到工作台。</p><a class="btn" href="/app">回工作台</a></div>'
     return layout(message, body)
+
