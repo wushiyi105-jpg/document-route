@@ -287,7 +287,7 @@ def create(payload: dict[str, Any], existing: Any = None) -> dict[str, Any]:
     terms = _terms(query)
     pages = _pages(payload.get("pages", ""))
     hits = _search(pages, terms)
-    return _result(title, supplier, query, terms, pages, hits)
+    return _result(title, supplier, query, terms, pages, hits, status="indexed" if hits else "needs_review")
 
 
 def act(record: dict[str, Any], action: str, form: dict[str, Any]) -> dict[str, Any]:
@@ -309,7 +309,7 @@ def act(record: dict[str, Any], action: str, form: dict[str, Any]) -> dict[str, 
         terms,
         pages,
         hits,
-        status="searched",
+        status="searched" if hits else "needs_review",
         memo=str(results.get("memo", "")),
     )
 

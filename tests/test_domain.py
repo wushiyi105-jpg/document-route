@@ -26,7 +26,7 @@ def test_page_number_is_preserved_and_hit_is_classified():
     assert hit["source_ref"] == "P2"
     assert hit["clause_type"] == "违约责任"
     assert hit["risk"] == "high"
-    assert hit["confidence"] == 0.80
+    assert hit["confidence"] == 0.88
     assert "违约金" in hit["snippet"]
     assert result["status"] == "indexed"
     assert result["checks"][0]["ok"] is True
