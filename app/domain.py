@@ -792,6 +792,65 @@ def _hit_label(hit: dict[str, Any]) -> str:
     return f"{hit.get('file_name', '粘贴正文')} · 第 {hit.get('file_page', hit.get('page'))} 页"
 
 
+TOOL_SPECS = [
+    {"name": "list_hits", "args": {}, "description": "返回当前记录的候选命中、页码、条款类型和风险。"},
+    {"name": "page_detail", "args": {"page": "汇编页号"}, "description": "读取当前记录中指定页的原文、文件身份和该页命中。"},
+    {"name": "search_policy", "args": {}, "description": "返回检索词、文件队列摘要、页级规则和命中边界。"},
+    {"name": "finish", "args": {}, "description": "结束观察，返回页数、命中数和高风险数。"},
+]
+
+
+def run_tool(record: dict[str, Any], action: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
+    result = record["result"]
+    pages = _saved_pages(result)
+    hits = [dict(item) for item in result.get("hits", [])]
+    args = args or {}
+    if action == "list_hits":
+        return {
+            "hits": hits,
+            "hit_count": len(hits),
+            "summary": f"{len(hits)} 条候选命中，等待逐页核对。",
+            "status": result.get("status"),
+        }
+    if action == "page_detail":
+        page = int(args.get("page") or 0)
+        if page not in {int(item["page"]) for item in pages}:
+            raise ValueError(f"页码不存在：{page}")
+        item = next(item for item in pages if int(item["page"]) == page)
+        page_hits = [hit for hit in hits if int(hit.get("page", 0)) == page]
+        return {
+            "page": page,
+            "file_id": item["file_id"],
+            "file_name": item["file_name"],
+            "file_page": item["file_page"],
+            "heading": item.get("heading"),
+            "text": item.get("text", ""),
+            "hits": page_hits,
+            "summary": f"第 {page} 页有 {len(page_hits)} 条候选命中。",
+            "status": result.get("status"),
+        }
+    if action == "search_policy":
+        return {
+            "query": result.get("query"),
+            "terms": result.get("terms", []),
+            "file_summary": result.get("file_summary", {}),
+            "hit_count": len(hits),
+            "policy": "只按页级索引和检索词给出候选；命中不等于法律结论。",
+            "summary": f"检索词 {result.get('query') or '空'}，{len(hits)} 条候选命中。",
+            "status": result.get("status"),
+        }
+    if action == "finish":
+        high = sum(1 for hit in hits if hit.get("risk") == "high")
+        return {
+            "pages": len(pages),
+            "hits": len(hits),
+            "high_risk": high,
+            "summary": f"{len(pages)} 页、{len(hits)} 条候选命中、{high} 条高风险。",
+            "status": result.get("status"),
+        }
+    raise ValueError(f"未登记的工具：{action or '(空)'}")
+
+
 def _valid_pages(record: dict[str, Any]) -> set[int]:
     return {int(item.get("page", 0)) for item in record["result"].get("pages", [])}
 
