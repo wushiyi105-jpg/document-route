@@ -112,6 +112,57 @@ def test_claim_freezes_key_and_finalize_is_idempotent(tmp_path):
     assert len(store.list_runs(item["id"])) == 1
 
 
+def test_finalize_with_builder_updates_record_atomically(tmp_path):
+    store = Store(tmp_path / "app.db")
+    item = make_record(store)
+    save_byok(store)
+    pending = ai.preview(store, item, "judge")["pending"]
+    claimed = store.claim_pending(pending["id"], item["id"], include_key=True)
+
+    def builder(result: dict, run_id: str) -> dict:
+        return {**result, "status": "routed", "model_routed": True, "review_run_id": run_id}
+
+    run = store.finalize_pending(
+        claimed["id"],
+        claimed["claim_token"],
+        item["id"],
+        input_data={},
+        output={"title": "模型路由"},
+        provider="byok",
+        model=claimed["config_snapshot"]["model_name"],
+        result_builder=builder,
+    )
+    fresh = store.get(item["id"])
+    assert fresh["result"]["status"] == "routed"
+    assert fresh["result"]["review_run_id"] == run["id"]
+    assert fresh["version"] == item["version"] + 1
+
+
+def test_finalize_with_builder_refuses_stale_record_snapshot(tmp_path):
+    store = Store(tmp_path / "app.db")
+    item = make_record(store)
+    save_byok(store)
+    pending = ai.preview(store, item, "judge")["pending"]
+    claimed = store.claim_pending(pending["id"], item["id"], include_key=True)
+    current = store.get(item["id"])
+    store.update_result(item["id"], {**current["result"], "memo": "并发手工修改"}, current["version"])
+
+    with pytest.raises(RuntimeError, match="记录快照"):
+        store.finalize_pending(
+            claimed["id"],
+            claimed["claim_token"],
+            item["id"],
+            input_data={},
+            output={"title": "模型路由"},
+            provider="byok",
+            model=claimed["config_snapshot"]["model_name"],
+            result_builder=lambda result, run_id: {**result, "status": "routed"},
+        )
+    assert store.list_runs(item["id"]) == []
+    assert store.get(item["id"])["result"]["status"] == "awaiting_model"
+    assert store.get_pending(pending["id"])["status"] == "error"
+
+
 def test_duplicate_claim_is_rejected_and_attempt_counted_once(tmp_path):
     store = Store(tmp_path / "app.db")
     item = make_record(store)

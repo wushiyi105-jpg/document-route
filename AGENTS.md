@@ -2,7 +2,7 @@
 
 ## 项目定位
 
-Document Route：供应商合同汇编的违约条款定位。版本以 `app/__init__.py` 和 `pyproject.toml` 为准，当前 `0.3.0`。
+Document Route：供应商合同汇编的违约条款定位。版本以 `app/__init__.py` 和 `pyproject.toml` 为准，当前 `0.4.0`。
 
 ## 标准入口
 
@@ -40,7 +40,7 @@ python scripts/ui_evidence.py --out ui-evidence
 
 ## 目录
 
-- `app/domain.py`：领域、页级索引、命中、四项能力、观察工具。
+- `app/domain.py`：领域、页级索引、命中、模型路由与后续能力、观察工具。
 - `app/store.py`：SQLite 迁移、记录版本、待确认单、Key 加密与配置摘要。
 - `app/ai.py`：预览、确认、观察、模型输出校验。
 - `app/ui.py`：多页 HTML。

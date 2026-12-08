@@ -7,13 +7,14 @@ from app.model import ModelResult
 from app.store import Store
 
 
-def make_record(store: Store) -> dict:
+def make_record(store: Store, *, query: str = "违约 赔偿", pages: str | None = None) -> dict:
     result = domain.create(
         {
             "title": "供应商合同汇编",
             "supplier": "华东仓储",
-            "pages": "第 1 页 付款周期 30 日。\n---\n第 2 页 逾期付款构成违约，应支付违约金。",
-            "query": "违约 赔偿",
+            "pages": pages
+            or "第 1 页 付款周期 30 日。\n---\n第 2 页 逾期付款构成违约，应支付违约金。",
+            "query": query,
         }
     )
     return store.save(domain.KIND, {"title": "供应商合同汇编", "supplier": "华东仓储"}, result)
@@ -36,7 +37,44 @@ def response(content: dict) -> ModelResult:
     return ModelResult(content=json.dumps(content, ensure_ascii=False), input_tokens=2, output_tokens=3, latency_ms=4)
 
 
-def test_local_preview_creates_run_without_network(tmp_path):
+def route_payload(record: dict, selected: list[int] | None = None) -> dict:
+    hits = record["result"].get("hits", [])
+    selected_pages = selected if selected is not None else [int(hit["page"]) for hit in hits[:1]]
+    findings = [
+        {
+            "page": int(hit["page"]),
+            "finding": f"第 {hit['page']} 页的{hit.get('clause_type')}需要正式复核。",
+        }
+        for hit in hits
+        if int(hit["page"]) in selected_pages
+    ]
+    excluded = [
+        {"page": int(hit["page"]), "reason": "当前风险较低，只保留在候选命中中，不进入正式复核。"}
+        for hit in hits
+        if int(hit["page"]) not in selected_pages
+    ]
+    return {
+        "title": "违约条款模型路由",
+        "verdict": "needs_review" if selected_pages else "blocked",
+        "risk": "high" if selected_pages else "medium",
+        "confidence": 0.86,
+        "summary": f"模型从 {len(hits)} 条候选命中中选定 {len(findings)} 页正式复核。",
+        "findings": findings,
+        "excluded": excluded,
+        "missing": [] if hits else ["没有候选命中，不能声称合同不存在相关条款。"],
+        "next_action": "人工核对正式复核页的原文、金额与期限。",
+    }
+
+
+def reviewed_record(store: Store, record: dict, selected: list[int] | None = None) -> dict:
+    output = domain.validate_model_output("judge", route_payload(record, selected), record)
+    result = domain.apply_review(
+        record["result"], output, provider="byok", model="synthetic-model", run_id="setup-route"
+    )
+    return store.update_result(record["id"], result, record["version"])
+
+
+def test_local_preview_refuses_to_fake_official_route(tmp_path):
     store = Store(tmp_path / "app.db")
     record = make_record(store)
     store.save_settings(
@@ -49,11 +87,9 @@ def test_local_preview_creates_run_without_network(tmp_path):
             "daily_limit": "3",
         }
     )
-    outcome = ai.preview(store, record, "judge")
-    assert outcome["mode"] == "local"
-    assert outcome["run"]["provider"] == "local"
-    assert outcome["run"]["output"]["verdict"] == "needs_review"
-    assert store.remote_attempts_today() == 0
+    with pytest.raises(ValueError, match="本地规则"):
+        ai.preview(store, record, "judge")
+    assert store.list_runs(record["id"]) == []
 
 
 def test_byok_preview_is_pending_and_does_not_include_key(tmp_path):
@@ -86,34 +122,70 @@ def test_byok_without_key_is_rejected(tmp_path):
         ai.preview(store, record, "judge")
 
 
-def test_confirm_validates_model_json_and_writes_run(tmp_path, monkeypatch):
+def test_core_route_confirm_writes_record_and_run_together(tmp_path, monkeypatch):
     store = Store(tmp_path / "app.db")
     record = make_record(store)
     save_byok(store)
     pending = ai.preview(store, record, "judge")["pending"]
-    monkeypatch.setattr(
-        ai.model,
-        "complete",
-        lambda **kwargs: response(
-            {
-                "title": "判断",
-                "verdict": "needs_review",
-                "risk": "high",
-                "confidence": 0.9,
-                "findings": [
-                    {"page": 2, "clause_id": "P2", "finding": "第 2 页含违约金", "source_ref": "P2"}
-                ],
-                "missing": [],
-                "next_action": "人工核对第 2 页",
-            }
-        ),
-    )
+    payload = route_payload(record, [2])
+    monkeypatch.setattr(ai.model, "complete", lambda **kwargs: response(payload))
     outcome = ai.confirm(store, pending["id"], record["id"])
     assert outcome["done"] is True
-    assert outcome["run"]["output"]["findings"][0]["page"] == 2
-    assert outcome["run"]["output"]["findings"][0]["file_id"] == "f1"
-    assert outcome["run"]["output"]["findings"][0]["file_page"] == 2
+    run = outcome["run"]
+    assert run["output"]["findings"][0]["page"] == 2
+    assert run["output"]["findings"][0]["file_id"] == "f1"
+    fresh = store.get(record["id"])
+    assert fresh["result"]["status"] == "routed"
+    assert fresh["result"]["model_routed"] is True
+    assert fresh["result"]["review_run_id"] == run["id"]
+    assert fresh["result"]["review"]["plan_digest"]
+    assert fresh["version"] == record["version"] + 1
     assert store.remote_attempts_today() == 1
+
+
+def test_two_valid_model_plans_change_the_official_route(tmp_path, monkeypatch):
+    store = Store(tmp_path / "app.db")
+    record = make_record(
+        store,
+        query="付款 违约",
+        pages="第 1 页 付款周期 30 日。\n---\n第 2 页 逾期付款构成违约，应支付违约金。",
+    )
+    assert {hit["page"] for hit in record["result"]["hits"]} == {1, 2}
+    save_byok(store)
+    first = ai.preview(store, record, "judge")["pending"]
+    monkeypatch.setattr(ai.model, "complete", lambda **kwargs: response(route_payload(record, [2])))
+    first_run = ai.confirm(store, first["id"], record["id"])["run"]
+    after_first = store.get(record["id"])
+    assert after_first["result"]["review"]["findings"][0]["page"] == 2
+    assert after_first["result"]["review"]["excluded"][0]["page"] == 1
+    second = ai.preview(store, after_first, "judge")["pending"]
+    monkeypatch.setattr(ai.model, "complete", lambda **kwargs: response(route_payload(after_first, [1])))
+    second_run = ai.confirm(store, second["id"], after_first["id"])["run"]
+    after_second = store.get(record["id"])
+    assert after_second["result"]["review"]["findings"][0]["page"] == 1
+    assert after_second["result"]["review"]["excluded"][0]["page"] == 2
+    assert after_second["result"]["review"]["plan_digest"] != after_first["result"]["review"]["plan_digest"]
+    assert {first_run["output"]["findings"][0]["page"], second_run["output"]["findings"][0]["page"]} == {2, 1}
+    assert len(store.list_runs(record["id"])) == 2
+
+
+def test_confirm_rejects_unexplained_candidate_and_leaves_pending_error(tmp_path, monkeypatch):
+    store = Store(tmp_path / "app.db")
+    record = make_record(
+        store,
+        query="付款 违约",
+        pages="第 1 页 付款周期 30 日。\n---\n第 2 页 逾期付款构成违约，应支付违约金。",
+    )
+    save_byok(store)
+    pending = ai.preview(store, record, "judge")["pending"]
+    payload = route_payload(record, [2])
+    payload["excluded"] = []
+    monkeypatch.setattr(ai.model, "complete", lambda **kwargs: response(payload))
+    with pytest.raises(ValueError, match="覆盖全部候选"):
+        ai.confirm(store, pending["id"], record["id"])
+    assert store.get_pending(pending["id"])["status"] == "error"
+    assert store.list_runs(record["id"]) == []
+    assert store.get(record["id"])["result"]["status"] == "awaiting_model"
 
 
 def test_confirm_rejects_fabricated_page_and_leaves_pending_error(tmp_path, monkeypatch):
@@ -121,22 +193,24 @@ def test_confirm_rejects_fabricated_page_and_leaves_pending_error(tmp_path, monk
     record = make_record(store)
     save_byok(store)
     pending = ai.preview(store, record, "judge")["pending"]
-    monkeypatch.setattr(
-        ai.model,
-        "complete",
-        lambda **kwargs: response(
-            {
-                "verdict": "usable",
-                "risk": "low",
-                "confidence": 0.5,
-                "findings": [{"page": 99, "finding": "不存在", "source_ref": "P99"}],
-            }
-        ),
-    )
+    payload = route_payload(record, [2])
+    payload["findings"] = [{"page": 99, "finding": "不存在", "source_ref": "P99"}]
+    payload["excluded"] = []
+    monkeypatch.setattr(ai.model, "complete", lambda **kwargs: response(payload))
     with pytest.raises(ValueError, match="不存在的页码"):
         ai.confirm(store, pending["id"], record["id"])
     assert store.get_pending(pending["id"])["status"] == "error"
     assert store.list_runs(record["id"]) == []
+
+
+def test_other_capabilities_are_gated_behind_core_route(tmp_path):
+    store = Store(tmp_path / "app.db")
+    record = make_record(store)
+    save_byok(store)
+    with pytest.raises(ValueError, match="模型路由"):
+        ai.preview(store, record, "explain")
+    routed = reviewed_record(store, record, [2])
+    assert ai.preview(store, routed, "explain")["pending"]["status"] == "pending"
 
 
 def _observe_responder(seen: list[dict]) -> object:
@@ -177,7 +251,7 @@ def _drive_observe(store: Store, record: dict, monkeypatch, seen: list[dict]) ->
 
 def test_observe_branches_on_actual_list_hits_hits_path(tmp_path, monkeypatch):
     store = Store(tmp_path / "app.db")
-    record = make_record(store)
+    record = reviewed_record(store, make_record(store), [2])
     seen: list[dict] = []
     final = _drive_observe(store, record, monkeypatch, seen)
     steps = final["run"]["output"]["steps"]
@@ -194,10 +268,8 @@ def test_observe_branches_on_actual_list_hits_hits_path(tmp_path, monkeypatch):
 
 def test_observe_branches_on_actual_list_hits_clean_path(tmp_path, monkeypatch):
     store = Store(tmp_path / "app.db")
-    record = make_record(store)
-    record = store.update_result(
-        record["id"], domain.act(record, "search", {"query": "惩罚性赔偿"}), record["version"]
-    )
+    clean = make_record(store, query="惩罚性赔偿", pages="第 1 页 交付地点为上海仓。\n---\n第 2 页 争议提交仲裁。")
+    record = reviewed_record(store, clean, [])
     seen: list[dict] = []
     final = _drive_observe(store, record, monkeypatch, seen)
     steps = final["run"]["output"]["steps"]
@@ -211,7 +283,7 @@ def test_observe_branches_on_actual_list_hits_clean_path(tmp_path, monkeypatch):
 
 def test_observe_rejects_unregistered_tool(tmp_path, monkeypatch):
     store = Store(tmp_path / "app.db")
-    record = make_record(store)
+    record = reviewed_record(store, make_record(store), [2])
     save_byok(store)
     pending = ai.preview(store, record, "observe")["pending"]
     monkeypatch.setattr(

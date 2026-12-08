@@ -28,7 +28,7 @@ def test_page_number_is_preserved_and_hit_is_classified():
     assert hit["risk"] == "high"
     assert hit["confidence"] == 0.88
     assert "违约金" in hit["snippet"]
-    assert result["status"] == "indexed"
+    assert result["status"] == "awaiting_model"
     assert result["checks"][0]["ok"] is True
 
 
@@ -46,72 +46,129 @@ def test_empty_page_is_rejected_and_trailing_separator_is_tolerated():
     assert result["page_count"] == 1
 
 
-def test_no_hit_is_explicitly_needs_review():
+def test_no_hit_is_kept_as_awaiting_model_draft():
     result = make(query="惩罚性赔偿")
     assert result["hits"] == []
-    assert result["status"] == "needs_review"
+    assert result["status"] == "awaiting_model"
     hit_check = next(item for item in result["checks"] if item["key"] == "hits")
     assert hit_check["ok"] is False
     assert "未命中" in hit_check["detail"]
+    route_check = next(item for item in result["checks"] if item["key"] == "model_route")
+    assert route_check["ok"] is False
 
 
 def test_research_preserves_pages_and_recomputes_hits():
     created = make()
     record = {"id": "abc123", "result": created}
     searched = domain.act(record, "search", {"query": "交付"})
-    assert searched["status"] == "searched"
+    assert searched["status"] == "awaiting_model"
     assert searched["page_count"] == 3
     assert searched["hits"][0]["page"] == 3
     assert searched["hits"][0]["clause_type"] == "交付条款"
     assert searched["terms"] == ["交付"]
 
 
-def test_memo_is_bounded_and_saved():
+def route_payload(findings=None, excluded=None, *, summary="模型选定正式复核页"):
+    return {
+        "title": "违约条款模型路由",
+        "verdict": "needs_review",
+        "risk": "high",
+        "confidence": 0.86,
+        "summary": summary,
+        "findings": findings
+        if findings is not None
+        else [{"page": 2, "finding": "第 2 页违约金需要法务核对"}],
+        "excluded": excluded if excluded is not None else [],
+        "missing": [],
+        "next_action": "人工核对正式复核页",
+    }
+
+
+def reviewed(created, payload=None):
+    result = domain.apply_review(
+        created,
+        domain.validate_model_output("judge", payload or route_payload(), {"id": "abc123", "result": created}),
+        provider="byok",
+        model="synthetic-model",
+        run_id="run-route",
+    )
+    return {"id": "abc123", "version": 1, "result": result}
+
+
+def test_memo_requires_model_route_and_is_bounded():
     record = {"id": "abc123", "result": make()}
-    saved = domain.save_memo(record, {"memo": "  第 2 页需要法务复核。  "})
+    with pytest.raises(ValueError, match="模型路由"):
+        domain.save_memo(record, {"memo": "第 2 页需要法务复核。"})
+    routed = reviewed(make())
+    saved = domain.save_memo(routed, {"memo": "  第 2 页需要法务复核。  "})
     assert saved["memo"] == "第 2 页需要法务复核。"
     with pytest.raises(ValueError, match="5000"):
-        domain.save_memo(record, {"memo": "x" * 5001})
+        domain.save_memo(routed, {"memo": "x" * 5001})
 
 
-def test_local_capabilities_use_real_pages():
+def test_model_route_is_written_into_official_record():
     created = make()
+    validated = domain.validate_model_output("judge", route_payload(), {"id": "abc123", "result": created})
+    routed = domain.apply_review(
+        created,
+        validated,
+        provider="byok",
+        model="synthetic-model",
+        run_id="run-route",
+    )
+    assert routed["status"] == "routed"
+    assert routed["model_routed"] is True
+    assert routed["review"]["findings"][0]["page"] == 2
+    assert routed["review"]["findings"][0]["file_id"] == "f1"
+    assert routed["review"]["run_id"] == "run-route"
+    assert routed["review"]["plan_digest"]
+    assert routed["review"]["review_digest"]
+    route_check = next(item for item in routed["checks"] if item["key"] == "model_route")
+    assert route_check["ok"] is True
+
+
+def test_model_route_must_explain_all_unselected_candidates():
+    created = make(query="付款 违约")
     record = {"id": "abc123", "result": created}
-    judge = domain.local_output("judge", record, [record])
-    assert judge["verdict"] == "needs_review"
-    assert judge["risk"] == "high"
-    assert judge["findings"][0]["page"] == 2
-    explain = domain.local_output("explain", record, [record])
-    assert explain["citations"] == [2]
-    assert "第 2 页" in explain["body"]
-    generated = domain.local_output("generate", record, [record])
-    assert generated["editable"] is True
-    assert "[f1:P2]" in generated["body"]
-    assert generated["suggestions"][0]["page"] == 2
+    candidates = {hit["page"] for hit in created["hits"]}
+    assert candidates == {1, 2}
+    payload = route_payload(
+        findings=[{"page": 2, "finding": "违约金条款"}],
+        excluded=[{"page": 1, "reason": "只是正常付款周期，没有违约或赔偿表述"}],
+    )
+    validated = domain.validate_model_output("judge", payload, record)
+    assert {item["page"] for item in validated["findings"]} == {2}
+    assert {item["page"] for item in validated["excluded"]} == {1}
+    with pytest.raises(ValueError, match="覆盖全部候选"):
+        domain.validate_model_output(
+            "judge",
+            route_payload(findings=[{"page": 2, "finding": "违约金"}], excluded=[]),
+            record,
+        )
+    with pytest.raises(ValueError, match="舍弃理由"):
+        domain.validate_model_output(
+            "judge",
+            route_payload(
+                findings=[{"page": 2, "finding": "违约金"}],
+                excluded=[{"page": 1, "reason": "  "}],
+            ),
+            record,
+        )
 
 
-def test_local_capabilities_on_no_hit_record_are_honest():
+def test_no_hit_route_can_explicitly_route_nothing():
     created = make(query="惩罚性赔偿")
-    record = {"id": "abc123", "result": created}
-    judge = domain.local_output("judge", record, [record])
-    assert judge["verdict"] == "blocked"
-    assert judge["risk"] == "high"
-    assert judge["findings"] == []
-    assert judge["missing"]
-    explain = domain.local_output("explain", record, [record])
-    assert explain["citations"] == []
-    assert "不能说明合同不存在" in explain["body"]
-
-
-def test_local_observe_branches_on_tool_results():
-    created = make()
-    dirty = domain.local_observe({"id": "abc123", "result": created})
-    assert dirty["branch"] == "hits"
-    assert [step["tool"] for step in dirty["steps"]] == ["list_hits", "page_detail", "search_policy", "finish"]
-    clean = make(query="惩罚性赔偿")
-    observed = domain.local_observe({"id": "def456", "result": clean})
-    assert observed["branch"] == "clean"
-    assert [step["tool"] for step in observed["steps"]] == ["list_hits", "search_policy", "finish"]
+    validated = domain.validate_model_output(
+        "judge",
+        route_payload(findings=[], excluded=[], summary="没有候选命中，不能声称合同不存在该条款"),
+        {"id": "abc123", "result": created},
+    )
+    assert validated["findings"] == []
+    assert validated["excluded"] == []
+    routed = domain.apply_review(
+        created, validated, provider="byok", model="synthetic-model", run_id="run-empty"
+    )
+    assert routed["status"] == "needs_review"
 
 
 def test_tools_are_registered_and_page_bounds_are_checked():
@@ -132,12 +189,18 @@ def test_model_output_validation_rejects_fabricated_pages():
         "verdict": "needs_review",
         "risk": "high",
         "confidence": 0.8,
+        "summary": "第 2 页违约金需要复核",
         "findings": [{"page": 2, "clause_id": "P2", "finding": "第 2 页含违约金", "source_ref": "P2"}],
+        "excluded": [],
         "missing": [],
         "next_action": "人工核对",
     }
     assert domain.validate_model_output("judge", valid, record)["findings"][0]["page"] == 2
-    invalid = {**valid, "findings": [{"page": 99, "finding": "不存在", "source_ref": "P99"}]}
+    invalid = {
+        **valid,
+        "findings": [{"page": 99, "finding": "不存在", "source_ref": "P99"}],
+        "excluded": [],
+    }
     with pytest.raises(ValueError, match="不存在的页码"):
         domain.validate_model_output("judge", invalid, record)
 
@@ -167,7 +230,7 @@ def test_batch_import_keeps_same_name_identity_and_partial_failure():
         {"title": "批量汇编", "supplier": "供应商甲", "query": "违约 赔偿 解除"}, _uploads()
     )
     assert result["import_mode"] == "batch"
-    assert result["status"] == "needs_review"
+    assert result["status"] == "awaiting_model"
     summary = result["file_summary"]
     assert (summary["total"], summary["parsed"], summary["failed"], summary["pages"]) == (3, 2, 1, 3)
     assert summary["statuses"] == {"parsed": 2, "unsupported": 1}

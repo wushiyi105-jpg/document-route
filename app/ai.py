@@ -1,4 +1,4 @@
-"""Four model capabilities: local rules, BYOK preview, confirmation and bounded observation."""
+"""Model route plus explain/generate/observe: BYOK decision, preview, confirmation and bounded tools."""
 
 from __future__ import annotations
 
@@ -8,9 +8,9 @@ from typing import Any
 from app import domain, model
 from app.store import Store
 
-SYSTEM = """你是 Document Route 的合同条款定位助手。你只根据 payload 中的文件、页码、命中片段和 page_texts 工作，不得编造文件、页码、条款或工具结果。
+SYSTEM = """你是 Document Route 的合同条款路由助手。你只根据 payload 中的文件、页码、候选命中片段和 page_texts 工作，不得编造文件、页码、条款或工具结果。
 只输出一个 JSON 对象，不要 Markdown 代码块。
-- judge：{"title":"...","verdict":"usable|needs_review|blocked","risk":"low|medium|high","confidence":0.0,"findings":[{"page":1,"file_id":"f1","file_name":"合同.txt","file_page":1,"clause_id":"f1-P1","finding":"...","source_ref":"f1:P1"}],"missing":["..."],"next_action":"..."}
+- judge：必须从 payload 的候选 hits 中决定正式复核页，并说明舍弃理由。{"title":"...","verdict":"usable|needs_review|blocked","risk":"low|medium|high","confidence":0.0,"summary":"...","findings":[{"page":1,"finding":"...","source_ref":"f1:P1"}],"excluded":[{"page":2,"reason":"..."}],"missing":["..."],"next_action":"..."}。findings + excluded 必须覆盖全部候选命中页；不得选择非候选页，不得重复，excluded 理由必填。
 - explain：{"title":"...","body":"...","citations":[1,2],"uncertainties":["..."]}
 - generate：{"title":"...","body":"...","suggestions":[{"page":1,"file_id":"f1","file_name":"合同.txt","file_page":1,"text":"..."}],"editable":true}
 - observe：需要工具时输出 {"action":"工具名","args":{},"reason":"为什么这一步取决于上一条工具结果"}。
@@ -83,7 +83,7 @@ def _safe_preview(
         "record_id": record["id"],
         "record_version": record["version"],
         "step": step,
-        "provider": "byok" if settings["mode"] == "byok" else "local",
+        "provider": "byok",
         "base_url": settings["base_url"],
         "model": settings["model_name"],
         "key_fingerprint": settings["key_fingerprint"],
@@ -104,23 +104,11 @@ def preview(store: Store, record: dict[str, Any], capability: str) -> dict[str, 
     record = snapshot["record"]
     settings = snapshot["settings"]
     if settings["mode"] == "local":
-        output = (
-            domain.local_observe(record)
-            if capability == "observe"
-            else domain.local_output(capability, record, snapshot["records"])
-        )
-        run = store.save_run(
-            record["id"],
-            capability,
-            _context(store, record, snapshot["records"]),
-            output,
-            provider="local",
-            model="local-rules",
-            latency_ms=0,
-        )
-        return {"mode": "local", "capability": capability, "run": run}
+        raise ValueError("模型任务不可用：本地规则只建立页级索引和候选命中，不产生正式路由；请先配置 BYOK")
     if not settings["has_key"]:
         raise ValueError("BYOK 模式尚未保存 API Key")
+    if capability != domain.CORE_CAPABILITY and not record["result"].get("review"):
+        raise ValueError("请先完成 BYOK 模型路由判断，再运行解释、生成或观察")
     messages = _messages(record, capability, store, records=snapshot["records"])
     request = _request(record, snapshot["config"], messages)
     pending = store.create_pending(
@@ -220,18 +208,32 @@ def confirm(store: Store, pending_id: str, record_id: str) -> dict[str, Any]:
         except (ValueError, RuntimeError) as exc:
             store.fail_pending(pending_id, token, str(exc))
             raise
-        run = store.finalize_pending(
-            pending_id,
-            token,
-            record_id,
-            input_data={"request": pending["request_json"]},
-            output=output,
-            provider="byok",
-            model=config["model_name"],
-            latency_ms=response.latency_ms,
-            input_tokens=response.input_tokens,
-            output_tokens=response.output_tokens,
-        )
+        builder = None
+        if pending["capability"] == domain.CORE_CAPABILITY:
+            builder = lambda base_result, run_id: domain.apply_review(  # noqa: E731
+                base_result,
+                output,
+                provider="byok",
+                model=config["model_name"],
+                run_id=run_id,
+            )
+        try:
+            run = store.finalize_pending(
+                pending_id,
+                token,
+                record_id,
+                input_data={"request": pending["request_json"]},
+                output=output,
+                provider="byok",
+                model=config["model_name"],
+                latency_ms=response.latency_ms,
+                input_tokens=response.input_tokens,
+                output_tokens=response.output_tokens,
+                result_builder=builder,
+            )
+        except Exception as exc:
+            store.fail_pending(pending_id, token, str(exc))
+            raise
         return {"done": True, "run": run}
 
     try:
@@ -249,18 +251,22 @@ def confirm(store: Store, pending_id: str, record_id: str) -> dict[str, Any]:
             finish = domain.run_tool(record, "finish", {})
             history.append({"tool": "finish", "args": {}, "reason": "达到工具步数上限，按实际结果收口", "result": finish})
         output = _final_from_tool(history[-1]["result"], history)
-        run = store.finalize_pending(
-            pending_id,
-            token,
-            record_id,
-            input_data={"request": pending["request_json"], "history": history},
-            output=output,
-            provider="byok",
-            model=config["model_name"],
-            latency_ms=response.latency_ms,
-            input_tokens=response.input_tokens,
-            output_tokens=response.output_tokens,
-        )
+        try:
+            run = store.finalize_pending(
+                pending_id,
+                token,
+                record_id,
+                input_data={"request": pending["request_json"], "history": history},
+                output=output,
+                provider="byok",
+                model=config["model_name"],
+                latency_ms=response.latency_ms,
+                input_tokens=response.input_tokens,
+                output_tokens=response.output_tokens,
+            )
+        except Exception as exc:
+            store.fail_pending(pending_id, token, str(exc))
+            raise
         return {"done": True, "run": run}
 
     next_messages = _messages_from_pending(pending, history)

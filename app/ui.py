@@ -131,8 +131,8 @@ def e(value: Any) -> str:
 
 
 def status_chip(result: dict[str, Any]) -> str:
-    status = str(result.get("status", "indexed"))
-    cls = "warn" if status == "needs_review" else "ok"
+    status = str(result.get("status", "awaiting_model"))
+    cls = "warn" if status in {"needs_review", "awaiting_model"} else "ok"
     return f'<span class="chip {cls}">{e(domain.STATUS_LABEL.get(status, status))}</span>'
 
 
@@ -154,7 +154,7 @@ def layout(title: str, body: str, *, active: str = "") -> str:
 <a class="brand" href="/"><span class="brand-mark">§</span><span>{domain.TITLE}</span></a>
 <nav aria-label="主导航">{links}</nav>
 </div></header><main class="wrap">{body}</main>
-<footer><div class="wrap">Document Route {domain.VERSION} · 本地规则零外发 · BYOK 逐次确认 · 页码与原文可回查 · <a href="/app/me">本地账户</a></div></footer>
+<footer><div class="wrap">Document Route {domain.VERSION} · 本地规则仅建索引 · BYOK 模型路由 · 逐次确认 · 页码与原文可回查 · <a href="/app/me">本地账户</a></div></footer>
 </body></html>"""
 
 
@@ -163,9 +163,9 @@ def page_landing(context: dict[str, Any]) -> str:
 <section class="hero"><div>
 <div class="eyebrow">Contract page routing</div>
 <h1>把违约条款定位到页码，<br>把判断依据留在同一条记录。</h1>
-<p class="lead">{e(domain.TAGLINE)} 批量导入多份合同文件，建立文件与页级索引，按违约、赔偿、解除等词检索；判断、解释、生成和观察都绑定真实文件、页序与原文片段。</p>
+<p class="lead">{e(domain.TAGLINE)} 批量导入多份合同文件，建立文件与页级索引，按违约、赔偿、解除等词检索；模型从候选命中中选定正式复核页并说明舍弃理由，判断、解释、生成和观察都绑定真实文件、页序与原文片段。</p>
 <div class="actions"><a class="btn" href="/app/sets/new">新建合同汇编</a><a class="btn ghost" href="/app">进入工作台</a></div>
-<div class="pill-row"><span class="chip ok">本地规则零外发</span><span class="chip">服务端加密 Key</span><span class="chip">逐次确认</span><span class="chip">版本化迁移</span></div>
+<div class="pill-row"><span class="chip">本地规则仅建索引</span><span class="chip ok">BYOK 模型路由</span><span class="chip">服务端加密 Key</span><span class="chip">逐次确认</span><span class="chip">版本化迁移</span></div>
 </div><aside class="hero-card">
 <div class="metric"><span>合同汇编</span><b>{context['total']}</b></div>
 <div class="metric"><span>已索引页</span><b>{context['pages']}</b></div>
@@ -174,8 +174,8 @@ def page_landing(context: dict[str, Any]) -> str:
 </aside></section>
 <section class="grid g4">
 <div class="card"><h3>1 · 建文件与页索引</h3><p class="muted small">每个文件保留独立身份、解析状态和文件内页码；失败可重试。</p></div>
-<div class="card"><h3>2 · 判断</h3><p class="muted small">区分违约责任、付款、交付和解除线索，标出高风险与待核实项。</p></div>
-<div class="card"><h3>3 · 解释 / 生成</h3><p class="muted small">逐页说明为什么命中，并生成可编辑、可导出的定位说明。</p></div>
+<div class="card"><h3>2 · 模型路由</h3><p class="muted small">模型只能从候选命中中选正式复核页；未入选的候选必须填写舍弃理由，经页码与覆盖校验后写入记录。</p></div>
+<div class="card"><h3>3 · 解释 / 生成</h3><p class="muted small">路由后逐页说明为什么入选，并生成可编辑、可导出的定位说明。</p></div>
 <div class="card"><h3>4 · 观察</h3><p class="muted small">先列命中，再按实际页码读取原文，最后按工具结果收口。</p></div>
 </section>"""
     return layout("首页", body)
@@ -214,7 +214,7 @@ def page_workbench(context: dict[str, Any], runs: list[dict[str, Any]], pending:
 <div class="kpi"><span class="small muted">待确认</span><b>{len(pending)}</b></div>
 </section>
 <div class="split" style="margin-top:22px"><section class="card"><div class="section-head" style="margin-top:0"><h2>最近的汇编</h2><a href="/app/sets">全部</a></div>{recent}</section>
-<aside class="card"><h2>下一步</h2><p class="small muted">打开一条汇编，先运行“判断”；需要模型解释或生成时，再在设置中配置 BYOK。每次外发都先预览再确认。</p>
+<aside class="card"><h2>下一步</h2><p class="small muted">打开一条汇编，先配置 BYOK 并运行“模型路由”；只有模型选定正式复核页后，记录才是正式定位，解释、生成与观察才会解锁。每次外发都先预览再确认。</p>
 <div class="actions"><a class="btn ghost small" href="/app/sets">浏览汇编</a><a class="btn quiet small" href="/app/settings/ai">模型设置</a></div></aside></div>
 <section class="card" style="margin-top:22px"><div class="section-head" style="margin-top:0"><h2>高风险线索</h2><a href="/app/sets">查看全部</a></div>
 <div class="table-wrap"><table><thead><tr><th>汇编</th><th>供应商</th><th>命中</th><th>高风险</th></tr></thead><tbody>{high_rows}</tbody></table></div></section>
@@ -268,8 +268,8 @@ def page_new(error: str = "", form: dict[str, str] | None = None) -> str:
 <label for="pages">合同页</label><textarea id="pages" name="pages" required placeholder="第 1 页 付款周期&#10;---&#10;第 2 页 逾期付款构成违约，应支付违约金。">{e(form.get('pages',''))}</textarea>
 <div class="hint">最多 120 页；每页最多 20,000 字符。空页会被拒绝，避免页码错位。</div>
 <div class="actions" style="margin-top:18px"><button class="btn" type="submit">建立索引并打开</button><a class="btn quiet" href="/app/sets">取消</a></div></section>
-<aside class="card"><h3>会被记录什么</h3><ul class="small muted"><li>页级索引、命中页码、原文片段和来源引用</li><li>条款类型、风险与检索词</li><li>判断、解释、生成和观察运行</li><li>BYOK 确认单与配置代际</li><li>可导出的定位说明，不含 API Key</li></ul>
-<div class="notice">不会自动调用模型。BYOK 请求必须先预览再逐次确认。</div></aside></form>"""
+<aside class="card"><h3>会被记录什么</h3><ul class="small muted"><li>页级索引、候选命中页码、原文片段和来源引用</li><li>模型正式复核页、舍弃理由、风险与检索词</li><li>判断、解释、生成和观察运行</li><li>BYOK 确认单与配置代际</li><li>可导出的定位说明，不含 API Key</li></ul>
+<div class="notice">新建只产生待模型路由草稿。必须配置 BYOK 并逐次确认；本地规则不产生正式判断。</div></aside></form>"""
     return layout("新建合同汇编", body, active="/app/sets/new")
 
 
@@ -343,9 +343,36 @@ def page_detail(record: dict[str, Any], runs: list[dict[str, Any]], pendings: li
         f'<a class="btn small" href="/app/ai/pending/{e(item["id"])}">查看并确认</a></div>'
         for item in pendings
     )
+    review = result.get("review")
+    if review:
+        finding_items = "".join(
+            f'<li><a href="#page-{e(item.get("page"))}">{e(item.get("file_name"))} · 第 {e(item.get("file_page"))} 页</a>：{e(item.get("finding"))}</li>'
+            for item in review.get("findings", [])
+        ) or "<li>没有正式复核页，模型判断为当前命中不足以进入复核。</li>"
+        excluded_items = "".join(
+            f'<li>第 {e(item.get("file_page"))} 页（{e(item.get("file_name"))}）：{e(item.get("reason"))}</li>'
+            for item in review.get("excluded", [])
+        ) or "<li>没有舍弃项。</li>"
+        route_block = f"""<section class="card" style="margin-top:18px"><div class="section-head" style="margin-top:0"><h2>正式模型路由</h2>
+<span class="chip ok">{e(review.get("verdict"))} · {e(review.get("risk"))} · 置信度 {e(review.get("confidence"))}</span></div>
+<p>{e(review.get("summary"))}</p>
+<h3>进入正式复核的页</h3><ul>{finding_items}</ul>
+<h3>候选命中中舍弃的页与理由</h3><ul>{excluded_items}</ul>
+<p class="tiny muted">模型 {e(review.get("provider"))} / {e(review.get("model"))} · run <a href="/app/ai/runs/{e(review.get("run_id"))}">{e(review.get("run_id"))}</a> · 计划摘要 <span class="mono">{e(review.get("plan_digest"))}</span></p></section>"""
+    else:
+        route_block = """<div class="notice bad" role="status"><b>当前是规则索引草稿，不是正式定位结果。</b> 规则只建立页级索引和候选命中；必须在模型设置中配置 BYOK，运行“模型路由”并从候选命中中选定正式复核页，记录才会成为正式定位。</div>"""
+    memo_block = (
+        f"""<form method="post" action="/app/sets/{e(record["id"])}/memo">
+<textarea name="memo" maxlength="5000" style="min-height:120px" placeholder="可粘贴生成结果，或写下复核结论。">{e(result.get("memo", ""))}</textarea><button class="btn quiet small" type="submit" style="margin-top:10px">保存说明</button></form>
+<p class="tiny muted">保存会提升记录版本；之前的确认单随即失效。</p>"""
+        if review
+        else '<p class="small muted">完成模型路由后才能保存正式定位说明。</p>'
+    )
     capabilities = "".join(
         f'<form method="post" action="/app/sets/{e(record["id"])}/ai/{e(cap["key"])}" style="display:inline">'
-        f'<button class="btn {"stamp" if cap["key"] == "observe" else "ghost"} small" type="submit" title="{e(cap["hint"])}">{e(cap["label"])}</button></form>'
+        f'<button class="btn {"stamp" if cap["key"] == "observe" else "ghost"} small" type="submit" '
+        f'{"disabled" if not review and cap["key"] != domain.CORE_CAPABILITY else ""} '
+        f'title="{e(cap["hint"])}"{" data-core=true" if cap["key"] == domain.CORE_CAPABILITY else ""}>{e(cap["label"])}</button></form>'
         for cap in domain.CAPABILITIES
     )
     msg = f'<div class="notice good" role="status">{e(message)}</div>' if message else ""
@@ -368,16 +395,15 @@ def page_detail(record: dict[str, Any], runs: list[dict[str, Any]], pendings: li
 {msg}<div class="pill-row">{checks}</div>
 {_file_queue(record["id"], result)}
 {pending_rows}
-<section class="card" style="margin-top:18px"><div class="section-head" style="margin-top:0"><h2>四项能力</h2><span class="small muted">本地模式零外发；BYOK 先预览再确认</span></div>
+{route_block}
+<section class="card" style="margin-top:18px"><div class="section-head" style="margin-top:0"><h2>核心模型路由与后续能力</h2><span class="small muted">模型路由是正式定位唯一入口；其余能力在路由后可用</span></div>
 <div class="actions">{capabilities}</div>
 <div class="notice">“观察”会按工具实际结果分支：先列命中，有命中则读取首个命中页原文，再核对检索规则；没有命中则直接核对规则并收口。</div></section>
 {_hit_table(record["id"], hits)}
 <div class="split" style="margin-top:18px"><section class="card"><h2>按新检索词重检</h2><form method="post" action="/app/sets/{e(record["id"])}/act">
 <input type="hidden" name="action" value="search"><label for="query">检索词</label><input id="query" name="query" maxlength="200" value="{e(result.get("query"))}">
 <button class="btn" type="submit" style="margin-top:12px">重新建立命中</button></form>
-<h3 style="margin-top:22px">定位说明</h3><form method="post" action="/app/sets/{e(record["id"])}/memo">
-<textarea name="memo" maxlength="5000" style="min-height:120px" placeholder="可粘贴生成结果，或写下复核结论。">{e(result.get("memo", ""))}</textarea><button class="btn quiet small" type="submit" style="margin-top:10px">保存说明</button></form>
-<p class="tiny muted">保存会提升记录版本；之前的确认单随即失效。</p></section>
+<h3 style="margin-top:22px">定位说明</h3>{memo_block}</section>
 <aside class="card sticky"><h2>页级索引</h2><div class="table-wrap"><table><thead><tr><th>文件 · 页</th><th>标题</th><th>字符</th><th>命中</th></tr></thead><tbody>
 {"".join(f'<tr><td><a href="#page-{e(item.get("page"))}">{e(item.get("file_name"))} · 第 {e(item.get("file_page"))} 页</a></td><td>{e(item.get("heading"))}</td><td>{e(item.get("chars"))}</td><td>{e(sum(1 for hit in hits if int(hit.get("page", 0)) == int(item.get("page", 0))))}</td></tr>' for item in result.get("pages", []))}
 </tbody></table></div></aside></div>
@@ -393,7 +419,7 @@ def page_ai(runs: list[dict[str, Any]]) -> str:
         f'<td>{e(run["provider"])}</td><td>{e(run["model"])}</td><td>{e(run["input_tokens"])} / {e(run["output_tokens"])}</td><td>{e(run["latency_ms"])} ms</td><td class="small muted">{e(run["created_at"])}</td></tr>'
         for run in runs
     ) or '<tr><td colspan="7" class="empty">还没有 AI 运行</td></tr>'
-    body = f"""<div class="section-head"><div><div class="eyebrow">Audit trail</div><h1>AI 记录</h1><p class="muted">本地与 BYOK 运行都在这里；确认前的请求在待确认页。</p></div></div>
+    body = f"""<div class="section-head"><div><div class="eyebrow">Audit trail</div><h1>AI 记录</h1><p class="muted">正式模型路由与 BYOK 运行都在这里；确认前的请求在待确认页。</p></div></div>
 <div class="card"><div class="table-wrap"><table class="run-table"><thead><tr><th>能力</th><th>合同汇编</th><th>提供方</th><th>模型</th><th>输入 / 输出 tokens</th><th>延迟</th><th>时间</th></tr></thead><tbody>{rows}</tbody></table></div></div>"""
     return layout("AI 记录", body, active="/app/ai")
 
@@ -409,7 +435,16 @@ def page_run(run: dict[str, Any]) -> str:
     )
     finding_block = ""
     if finding_rows:
-        finding_block = f'<h3>判断条目</h3><div class="table-wrap"><table><thead><tr><th>页</th><th>条款</th><th>依据</th><th>来源</th></tr></thead><tbody>{finding_rows}</tbody></table></div>'
+        finding_block = f'<h3>正式复核页</h3><div class="table-wrap"><table><thead><tr><th>页</th><th>条款</th><th>依据</th><th>来源</th></tr></thead><tbody>{finding_rows}</tbody></table></div>'
+    excluded = output.get("excluded") or []
+    excluded_rows = "".join(
+        f'<tr><td>{e(item.get("file_name") or "粘贴正文")} · 第 {e(item.get("file_page", item.get("page")))} 页</td>'
+        f'<td>{e(item.get("reason"))}</td><td class="mono tiny">{e(item.get("source_ref"))}</td></tr>'
+        for item in excluded
+    )
+    excluded_block = ""
+    if excluded_rows:
+        excluded_block = f'<h3>舍弃的候选与理由</h3><div class="table-wrap"><table><thead><tr><th>页</th><th>舍弃理由</th><th>来源</th></tr></thead><tbody>{excluded_rows}</tbody></table></div>'
     verdict_block = ""
     if output.get("verdict"):
         verdict_block = f'<div class="pill-row"><span class="chip dark">结论 {e(output.get("verdict"))}</span>{risk_chip(output.get("risk"))}<span class="chip">置信度 {e(output.get("confidence"))}</span></div>'
@@ -436,7 +471,7 @@ def page_run(run: dict[str, Any]) -> str:
     body = f"""<div class="section-head"><div><div class="eyebrow">Run detail</div><h1>{e(run["capability"])} 运行</h1>
 <div class="pill-row"><span class="chip dark">{e(run["id"])}</span><span class="chip">{e(run["provider"])}</span><span class="chip">{e(run["model"])}</span><span class="chip">记录 {e(run.get("record_id"))}</span></div></div>
 <a class="btn quiet" href="/app/sets/{e(run["record_id"])}">回到合同汇编</a></div>
-<div class="split"><section class="card"><h2>输出</h2>{verdict_block}{body_text}{finding_block}{citation_block}
+<div class="split"><section class="card"><h2>输出</h2>{verdict_block}{body_text}{finding_block}{excluded_block}{citation_block}
 <details><summary>查看完整输出 JSON</summary><pre>{e(json.dumps(output, ensure_ascii=False, indent=2))}</pre></details></section>
 <aside class="card"><h2>工具步骤</h2>{step_html}<p class="tiny muted">每一步都由上一条工具结果驱动；工具名不在白名单会直接失败。</p></aside></div>{generate_block}"""
     return layout("AI 运行", body, active="/app/ai")
@@ -484,9 +519,9 @@ def page_settings(settings: dict[str, Any], message: str = "", error: str = "") 
     selected_local = "selected" if settings["mode"] == "local" else ""
     selected_byok = "selected" if settings["mode"] == "byok" else ""
     body = f"""<div class="section-head"><div><div class="eyebrow">Model settings</div><h1>模型设置</h1>
-<p class="muted">本地模式不联网；BYOK 使用你自己的 OpenAI 兼容端点，Key 只在服务端加密保存。</p></div><a class="btn quiet" href="/app/settings">返回设置</a></div>{msg}{err}
+<p class="muted">本地规则只建立索引，不产生正式判断；BYOK 使用你自己的 OpenAI 兼容端点，Key 只在服务端加密保存。</p></div><a class="btn quiet" href="/app/settings">返回设置</a></div>{msg}{err}
 <form method="post" action="/app/settings/ai" class="split"><section class="card">
-<label for="mode">模式</label><select id="mode" name="mode"><option value="local" {selected_local}>本地规则（零外发）</option><option value="byok" {selected_byok}>BYOK（逐次确认）</option></select>
+<label for="mode">模式</label><select id="mode" name="mode"><option value="local" {selected_local}>本地规则（仅索引，不产生正式判断）</option><option value="byok" {selected_byok}>BYOK（模型路由 / 逐次确认）</option></select>
 <label for="base_url">OpenAI 兼容端点</label><input id="base_url" name="base_url" value="{e(settings["base_url"])}" placeholder="https://api.openai.com/v1">
 <div class="hint">只允许 http/https；服务端会拒绝重定向，避免 Key 被带到别的地址。</div>
 <label for="model_name">模型名</label><input id="model_name" name="model_name" value="{e(settings["model_name"])}">
@@ -525,14 +560,13 @@ def page_me() -> str:
 
 def page_help() -> str:
     body = """<div class="section-head"><div><div class="eyebrow">Help</div><h1>使用说明</h1><p class="muted">从建索引到复核，再到有证据的外发确认。</p></div></div>
-<div class="grid g2"><section class="card"><h2>标准流程</h2><ol><li>新建合同汇编，粘贴分页合同与检索词。</li><li>检查命中页码、条款类型、风险与原文片段。</li><li>运行判断、解释、生成；观察会调用真实业务工具。</li><li>需要 BYOK 时，在模型设置中保存端点与 Key。</li><li>每次外发都在待确认页核对消息、Key 指纹与记录版本。</li><li>从详情页导出 JSON，保留页码与原文证据。</li></ol></section>
-<section class="card"><h2>边界</h2><ul><li>不自动重发结果未知的模型请求。</li><li>确认绑定记录版本、整个合同汇编集合摘要、配置代际与发送内容摘要。</li><li>导出不包含 API Key。</li><li>本地规则只解释输入，不把合同正文发到网络。</li><li>关键词命中不等于法律意见，高风险页需人工核对。</li></ul></section></div>
+<div class="grid g2"><section class="card"><h2>标准流程</h2><ol><li>新建合同汇编，粘贴分页合同与检索词。</li><li>检查命中页码、条款类型、风险与原文片段。</li><li>先由 BYOK 模型从候选命中中选定正式复核页并说明舍弃理由。</li><li>模型路由完成后，再运行解释、生成和观察。</li><li>需要 BYOK 时，在模型设置中保存端点与 Key。</li><li>每次外发都在待确认页核对消息、Key 指纹与记录版本。</li><li>从详情页导出 JSON，保留页码与原文证据。</li></ol></section>
+<section class="card"><h2>边界</h2><ul><li>不自动重发结果未知的模型请求。</li><li>确认绑定记录版本、整个合同汇编集合摘要、配置代际与发送内容摘要。</li><li>导出不包含 API Key。</li><li>本地规则只建立索引和候选命中，不产生正式路由判断。</li><li>关键词命中不等于法律意见，高风险页需人工核对。</li></ul></section></div>
 <section class="card" style="margin-top:18px"><h2>键盘与移动</h2><p class="small muted">Tab 可到达导航、表单、确认按钮；焦点有 3px 可见轮廓。页面在 1280、768、390、360 宽度下不产生水平滚动；主操作按钮不小于 44×44 CSS 像素。</p>
-<div class="flow"><span>新建</span><span>→</span><span>索引</span><span>→</span><span>判断</span><span>→</span><span>预览</span><span>→</span><span>确认</span><span>→</span><span>导出</span></div></section>"""
+<div class="flow"><span>新建</span><span>→</span><span>索引</span><span>→</span><span>路由</span><span>→</span><span>预览</span><span>→</span><span>确认</span><span>→</span><span>导出</span></div></section>"""
     return layout("帮助", body, active="/help")
 
 
 def page_empty(message: str = "页面不存在") -> str:
     body = f'<div class="card empty"><h1>{e(message)}</h1><p>检查地址，或回到工作台。</p><a class="btn" href="/app">回工作台</a></div>'
     return layout(message, body)
-

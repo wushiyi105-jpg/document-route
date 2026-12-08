@@ -1,11 +1,13 @@
 import http.client
+import json
 import threading
 import urllib.parse
 from http.server import ThreadingHTTPServer
 
 import pytest
 
-from app import domain, server
+from app import ai, domain, server
+from app.model import ModelResult
 from app.store import Store
 
 
@@ -82,7 +84,7 @@ def test_health_landing_help_and_version(live):
     assert b'"schema_version": 3' in body
     status, _, body = request(port, "GET", "/")
     assert status == 200 and b"Document Route" in body
-    assert b"Document Route 0.3.0" in body
+    assert b"Document Route 0.4.0" in body
     status, _, body = request(port, "GET", "/help")
     assert status == 200 and "键盘".encode() in body
     status, _, body = request(port, "GET", "/app/settings")
@@ -177,7 +179,7 @@ def test_form_validation_returns_400(live):
     assert "至少需要一页".encode() in body
 
 
-def test_local_ai_flow_and_memo(live):
+def test_local_ai_is_refused_and_memo_requires_model_route(live):
     port, store = live
     rid = create_set(port)
     status, _, body = request(
@@ -194,13 +196,67 @@ def test_local_ai_flow_and_memo(live):
         },
     )
     assert status == 200 and "设置已保存".encode() in body
+    status, _, body = request(port, "POST", f"/app/sets/{rid}/ai/judge", {})
+    assert status == 400
+    assert "本地规则".encode() in body
+    assert store.list_runs(rid) == []
+    assert store.get(rid)["result"]["status"] == "awaiting_model"
+    status, _, body = request(port, "POST", f"/app/sets/{rid}/memo", {"memo": "第 2 页需法务复核"})
+    assert status == 400
+    assert "模型路由".encode() in body
+
+
+def test_byok_route_confirmation_writes_official_record_and_unlocks_memo(live, monkeypatch):
+    port, store = live
+    rid = create_set(port)
+    status, _, body = request(
+        port,
+        "POST",
+        "/app/settings/ai",
+        {
+            "mode": "byok",
+            "base_url": "https://example.invalid/v1",
+            "model_name": "synthetic-model",
+            "timeout_seconds": "5",
+            "max_output_tokens": "256",
+            "daily_limit": "20",
+            "api_key": "sk-test-secret",
+        },
+    )
+    assert status == 200
     status, headers, body = request(port, "POST", f"/app/sets/{rid}/ai/judge", {})
     assert status == 303, body[:300]
-    status, _, body = request(port, "GET", headers["Location"])
-    assert status == 200 and b"judge" in body
-    assert len(store.list_runs(rid)) == 1
-    status, _, _ = request(port, "POST", f"/app/sets/{rid}/memo", {"memo": "第 2 页需法务复核"})
-    assert status == 303
+    pending_id = headers["Location"].rsplit("/", 1)[-1]
+    payload = {
+        "title": "违约条款模型路由",
+        "verdict": "needs_review",
+        "risk": "high",
+        "confidence": 0.9,
+        "summary": "模型只把第 2 页违约金条款送入正式复核。",
+        "findings": [{"page": 2, "finding": "第 2 页逾期违约金需要法务核对"}],
+        "excluded": [],
+        "missing": [],
+        "next_action": "核对第 2 页原文。",
+    }
+    monkeypatch.setattr(
+        ai.model,
+        "complete",
+        lambda **kwargs: ModelResult(
+            content=json.dumps(payload, ensure_ascii=False),
+            input_tokens=2,
+            output_tokens=3,
+            latency_ms=4,
+        ),
+    )
+    status, headers, body = request(port, "POST", f"/app/ai/pending/{pending_id}/confirm", {"record_id": rid})
+    assert status == 303, body[:300]
+    run_id = headers["Location"].rsplit("/", 1)[-1]
+    fresh = store.get(rid)
+    assert fresh["result"]["status"] == "routed"
+    assert fresh["result"]["review_run_id"] == run_id
+    assert fresh["result"]["review"]["findings"][0]["page"] == 2
+    status, _, body = request(port, "POST", f"/app/sets/{rid}/memo", {"memo": "第 2 页需法务复核"})
+    assert status == 303, body[:300]
     assert store.get(rid)["result"]["memo"] == "第 2 页需法务复核"
 
 
@@ -243,7 +299,7 @@ def test_research_action_uses_query(live):
     status, _, _ = request(port, "POST", f"/app/sets/{rid}/act", {"action": "search", "query": "付款"})
     assert status == 303
     assert store.get(rid)["result"]["query"] == "付款"
-    assert store.get(rid)["result"]["status"] == "searched"
+    assert store.get(rid)["result"]["status"] == "awaiting_model"
 
 
 def test_ui_contains_responsive_and_keyboard_rules(live):

@@ -11,12 +11,14 @@ from typing import Any
 
 TITLE = "Document Route"
 TAGLINE = "把供应商合同里的违约条款定位到页码，把判断依据留在同一条记录里。"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 KIND = "document_set"
 
 STATUS_LABEL = {
     "indexed": "已索引",
     "searched": "已重检",
+    "awaiting_model": "待模型路由",
+    "routed": "模型已路由",
     "needs_review": "待核对",
 }
 
@@ -52,11 +54,12 @@ FIELDS = [
 ]
 ACTIONS = [{"value": "search", "label": "按新检索词重检"}]
 CAPABILITIES = [
-    {"key": "judge", "label": "判断", "hint": "判断命中是否确为违约条款、风险高低与待核实项"},
-    {"key": "explain", "label": "解释", "hint": "用页码和原文解释每条命中为什么成立"},
+    {"key": "judge", "label": "模型路由", "hint": "从候选命中中选定正式复核页，给出风险、舍弃理由与待核实项"},
+    {"key": "explain", "label": "解释", "hint": "用页码和原文解释每条正式复核页为什么成立"},
     {"key": "generate", "label": "生成", "hint": "生成可编辑、可保存、可导出的条款定位说明"},
     {"key": "observe", "label": "观察", "hint": "按工具返回结果逐步核对命中页与检索规则"},
 ]
+CORE_CAPABILITY = "judge"
 
 _ID = re.compile(r"^[A-Za-z0-9_-]{1,48}$")
 _MAX_PAGES = 120
@@ -404,6 +407,16 @@ def _checks(result: dict[str, Any]) -> list[dict[str, Any]]:
             "ok": not any(item.get("risk") == "high" for item in hits),
             "detail": f"{sum(1 for item in hits if item.get('risk') == 'high')} 条高风险",
         },
+        {
+            "key": "model_route",
+            "label": "正式复核页由模型选定",
+            "ok": bool(result.get("review")),
+            "detail": (
+                f"模型路由 {len(result.get('review', {}).get('findings', []))} 页"
+                if result.get("review")
+                else "待 BYOK 模型路由"
+            ),
+        },
     ]
 
 
@@ -415,7 +428,7 @@ def _result(
     pages: list[dict[str, Any]],
     hits: list[dict[str, Any]],
     *,
-    status: str = "indexed",
+    status: str = "awaiting_model",
     memo: str = "",
     files: list[dict[str, Any]] | None = None,
     import_mode: str = "paste",
@@ -460,6 +473,21 @@ def _result(
         "status": status,
         "summary": f"{title}: {summary['total']} 个文件 / {len(pages)} 页，{len(hits)} 条条款线索",
         "memo": memo,
+        "review": None,
+        "model_routed": False,
+        "candidates_digest": digest(
+            [
+                {
+                    "page": hit.get("page"),
+                    "file_id": hit.get("file_id"),
+                    "file_page": hit.get("file_page"),
+                    "source_ref": hit.get("source_ref"),
+                    "clause_type": hit.get("clause_type"),
+                    "risk": hit.get("risk"),
+                }
+                for hit in hits
+            ]
+        ),
     }
     result["checks"] = _checks(result)
     return result
@@ -477,7 +505,7 @@ def create(payload: dict[str, Any], existing: Any = None) -> dict[str, Any]:
         page["file_name"] = "粘贴正文"
         page["file_page"] = index
     hits = _search(pages, terms)
-    return _result(title, supplier, query, terms, pages, hits, status="indexed" if hits else "needs_review")
+    return _result(title, supplier, query, terms, pages, hits, status="awaiting_model")
 
 
 def create_batch(payload: dict[str, Any], uploads: list[dict[str, Any]]) -> dict[str, Any]:
@@ -513,7 +541,6 @@ def create_batch(payload: dict[str, Any], uploads: list[dict[str, Any]]) -> dict
     if not pages:
         raise ValueError("没有可索引的文件；请修正失败文件后重试")
     hits = _search(pages, terms)
-    failed = any(item["status"] != "parsed" for item in files)
     result = _result(
         title,
         supplier,
@@ -521,7 +548,7 @@ def create_batch(payload: dict[str, Any], uploads: list[dict[str, Any]]) -> dict
         terms,
         pages,
         hits,
-        status="needs_review" if failed or not hits else "indexed",
+        status="awaiting_model",
         files=files,
         import_mode="batch",
     )
@@ -557,11 +584,14 @@ def retry_file(
         target["retry_b64"] = base64.b64encode(raw).decode("ascii") if len(raw) <= _MAX_FILE_BYTES else ""
         result["files"] = files
         result["file_summary"] = _file_summary(files)
+        result["status"] = "awaiting_model"
+        result["review"] = None
+        result["model_routed"] = False
+        result.pop("review_run_id", None)
         result["checks"] = _checks(result)
-        result["status"] = "needs_review"
         result["summary"] = (
             f"{result.get('title')}: {result['file_summary']['total']} 个文件 / "
-            f"{int(result.get('page_count') or 0)} 页，{len(result.get('hits', []))} 条条款线索"
+            f"{int(result.get('page_count') or 0)} 页，{len(result.get('hits', []))} 条条款线索；待模型路由"
         )
         return result
     target.update(
@@ -593,7 +623,7 @@ def retry_file(
         terms,
         all_pages,
         hits,
-        status="searched" if hits else "needs_review",
+        status="awaiting_model",
         memo=str(result.get("memo", "")),
         files=files,
         import_mode=str(result.get("import_mode", "batch")),
@@ -617,7 +647,7 @@ def act(record: dict[str, Any], action: str, form: dict[str, Any]) -> dict[str, 
         terms,
         pages,
         hits,
-        status="searched" if hits else "needs_review",
+        status="awaiting_model",
         memo=str(results.get("memo", "")),
         files=[dict(item) for item in results.get("files", [])],
         import_mode=str(results.get("import_mode", "paste")),
@@ -627,10 +657,12 @@ def act(record: dict[str, Any], action: str, form: dict[str, Any]) -> dict[str, 
 
 
 def save_memo(record: dict[str, Any], form: dict[str, Any]) -> dict[str, Any]:
+    result = dict(record["result"])
+    if not result.get("review"):
+        raise ValueError("请先完成 BYOK 模型路由判断，再保存正式定位说明")
     memo = str(form.get("memo", "")).strip()
     if len(memo) > 5_000:
         raise ValueError("定位说明不能超过 5000 个字符")
-    result = dict(record["result"])
     result["memo"] = memo
     return result
 
@@ -662,6 +694,9 @@ def snapshot(result: dict[str, Any]) -> dict[str, Any]:
         "status": result.get("status"),
         "checks": result.get("checks", []),
         "memo": result.get("memo", ""),
+        "review": result.get("review"),
+        "model_routed": result.get("model_routed", False),
+        "candidates_digest": result.get("candidates_digest"),
     }
 
 
@@ -744,6 +779,9 @@ def model_context(record: dict[str, Any], records: list[dict[str, Any]] | None =
             "hits": hits,
             "checks": result.get("checks", []),
             "memo": result.get("memo", ""),
+            "review": result.get("review"),
+            "model_routed": result.get("model_routed", False),
+            "candidates_digest": result.get("candidates_digest"),
         },
         "page_texts": page_texts,
         "context": pack_context(records or [record]),
@@ -754,219 +792,12 @@ def _hit_label(hit: dict[str, Any]) -> str:
     return f"{hit.get('file_name', '粘贴正文')} · 第 {hit.get('file_page', hit.get('page'))} 页"
 
 
-def local_output(capability: str, record: dict[str, Any], records: list[dict[str, Any]]) -> dict[str, Any]:
-    result = record["result"]
-    hits = result.get("hits", [])
-    high = [hit for hit in hits if hit.get("risk") == "high"]
-    context = pack_context(records)
-    if capability == "judge":
-        if not hits:
-            verdict, risk = "blocked", "high"
-        elif high:
-            verdict, risk = "needs_review", "high"
-        elif any(hit.get("risk") == "medium" for hit in hits):
-            verdict, risk = "needs_review", "medium"
-        else:
-            verdict, risk = "usable", "low"
-        findings = [
-            {
-                "page": int(hit["page"]),
-                "file_id": hit.get("file_id"),
-                "file_name": hit.get("file_name"),
-                "file_page": int(hit.get("file_page", hit["page"])),
-                "clause_id": str(hit.get("clause_id", f"P{hit['page']}")),
-                "finding": f"{_hit_label(hit)}命中 {'、'.join(item['term'] for item in hit.get('matched_terms', []))}，归类为{hit.get('clause_type')}，风险 {hit.get('risk')}。",
-                "source_ref": str(hit.get("source_ref", f"P{hit['page']}")),
-            }
-            for hit in hits[:8]
-        ]
-        missing = []
-        if not hits:
-            missing.append("没有命中任何检索词，需换词、补页或确认合同是否包含违约责任。")
-        if int(result.get("page_count") or 0) > 20 and len(hits) < 3:
-            missing.append("长篇汇编只命中少量页，建议抽检未命中的付款、交付和解除条款。")
-        return {
-            "title": "违约条款判断",
-            "verdict": verdict,
-            "risk": risk,
-            "confidence": 0.82 if hits else 0.62,
-            "findings": findings,
-            "missing": missing,
-            "next_action": "先核对高风险页的原文与相邻页，再由业务或法务确认处理口径。",
-            "body": f"共 {int(result.get('page_count') or 0)} 页、{result.get('file_summary', {}).get('total', 0)} 个文件，命中 {len(hits)} 条，高风险 {len(high)} 条。",
-        }
-    if capability == "explain":
-        lines = [
-            f"《{result.get('title')}》（{result.get('supplier')}）按检索词 {'、'.join(result.get('terms', []))} 建立页级索引。",
-            f"当前 {result.get('file_summary', {}).get('total', 0)} 个文件、{int(result.get('page_count') or 0)} 页，命中 {len(hits)} 条；风险分布：高 {len(high)}、中 {sum(1 for hit in hits if hit.get('risk') == 'medium')}、低 {sum(1 for hit in hits if hit.get('risk') == 'low')}。",
-        ]
-        for hit in hits[:8]:
-            lines.append(
-                f"{_hit_label(hit)}（{hit.get('heading')}）命中 {'、'.join(item['term'] for item in hit.get('matched_terms', []))}，归类为{hit.get('clause_type')}；原文片段：{hit.get('snippet')}"
-            )
-        if not hits:
-            lines.append("没有页面命中该组检索词，当前结论只能说明“未检索到”，不能说明合同不存在相关条款。")
-        lines.append(f"当前工作区共有 {context['total']} 个汇编、{context['hits']} 条命中，判断只针对本条记录的页码和原文。")
-        return {
-            "title": "为什么这些页被定位",
-            "body": "\n".join(lines),
-            "citations": sorted({int(hit["page"]) for hit in hits})[:20],
-            "uncertainties": [
-                "页码来自各文件内用户粘贴或文本分页的页序，未与原始 PDF 的打印页码或 OCR 结果做自动对齐。",
-                "不支持的文件只会进入失败队列，不会被伪造成已索引页面。",
-                "关键词命中不等于法律结论，仍需人工阅读上下文。",
-            ],
-        }
-    if capability == "generate":
-        lines = [f"# {result.get('title')} · 违约条款定位说明", ""]
-        lines.append(f"- 供应商：{result.get('supplier')}")
-        lines.append(f"- 检索词：{'、'.join(result.get('terms', []))}")
-        lines.append(f"- 范围：{result.get('file_summary', {}).get('total', 0)} 个文件、{int(result.get('page_count') or 0)} 页，命中 {len(hits)} 条")
-        lines.append("")
-        lines.append("## 命中清单")
-        if hits:
-            for hit in hits[:20]:
-                lines.append(
-                    f"- [{hit.get('source_ref')}] {_hit_label(hit)} · {hit.get('clause_type')} · 风险 {hit.get('risk')}：{hit.get('snippet')}"
-                )
-        else:
-            lines.append("- 当前检索词未命中，建议补充“违约、赔偿、解除、逾期”等词后重检。")
-        lines.append("")
-        lines.append("## 复核建议")
-        lines.append("1. 先打开高风险页，核对违约金比例、赔偿范围和解除条件。")
-        lines.append("2. 再抽检未命中的付款、交付页，确认是否存在间接违约表述。")
-        suggestions = [
-            {
-                "page": int(hit["page"]),
-                "file_id": hit.get("file_id"),
-                "file_name": hit.get("file_name"),
-                "file_page": int(hit.get("file_page", hit["page"])),
-                "text": f"核对 {_hit_label(hit)} {hit.get('clause_type')} 的完整上下文与金额/期限。",
-            }
-            for hit in (high or hits)[:8]
-        ]
-        if not suggestions:
-            suggestions.append({"page": 1, "text": "补充检索词或上传完整合同页后重新生成。"})
-        return {
-            "title": "违约条款定位说明",
-            "body": "\n".join(lines),
-            "suggestions": suggestions,
-            "editable": True,
-        }
-    raise ValueError("未知模型能力")
-
-
-TOOL_SPECS = [
-    {"name": "list_hits", "description": "列出当前汇编的命中文件、文件内页、汇编页、条款类型与风险", "args": {}},
-    {"name": "page_detail", "description": "读取某一汇编页的文件身份、标题、原文和该页命中", "args": {"page": "integer"}},
-    {"name": "search_policy", "description": "读取检索词、文件队列摘要、页级索引和命中规则", "args": {}},
-    {"name": "finish", "description": "结束观察并给出可核对结论", "args": {}},
-]
-
-
-def _page_by_number(result: dict[str, Any], page: int) -> dict[str, Any]:
-    for index, text in enumerate(result.get("pages_content", []), start=1):
-        if index == page:
-            heading = f"第 {page} 页"
-            for item in result.get("pages", []):
-                if int(item.get("page", 0)) == page:
-                    heading = str(item.get("heading", heading))
-                    return {
-                        "page": page,
-                        "file_id": item.get("file_id", "f1"),
-                        "file_name": item.get("file_name", "粘贴正文"),
-                        "file_page": int(item.get("file_page", page)),
-                        "heading": heading,
-                        "text": str(text),
-                    }
-            return {"page": page, "file_id": "f1", "file_name": "粘贴正文", "file_page": page, "heading": heading, "text": str(text)}
-    raise ValueError(f"页码不存在：{page}")
-
-
-def run_tool(record: dict[str, Any], tool: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
-    args = args or {}
-    result = record["result"]
-    if tool == "list_hits":
-        return {
-            "tool": tool,
-            "count": len(result.get("hits", [])),
-            "hits": [
-                {
-                    "page": hit.get("page"),
-                    "file_id": hit.get("file_id"),
-                    "file_name": hit.get("file_name"),
-                    "file_page": hit.get("file_page"),
-                    "clause_id": hit.get("clause_id"),
-                    "clause_type": hit.get("clause_type"),
-                    "risk": hit.get("risk"),
-                    "source_ref": hit.get("source_ref"),
-                }
-                for hit in result.get("hits", [])[:20]
-            ],
-        }
-    if tool == "page_detail":
-        page = _page_number(args.get("page"))
-        detail = _page_by_number(result, page)
-        detail["hits"] = [hit for hit in result.get("hits", []) if int(hit.get("page", 0)) == page]
-        return {"tool": tool, **detail}
-    if tool == "search_policy":
-        return {
-            "tool": tool,
-            "terms": result.get("terms", []),
-            "files": [_file_public(item) for item in result.get("files", [])],
-            "file_summary": result.get("file_summary", {}),
-            "rules": [
-                "检索词按中文词组或英文单词匹配，至少一个词命中才进入结果。",
-                "命中必须保留文件身份、文件内页码、汇编页序、原文片段和来源引用。",
-                "检索命中可以回到正确文件与文件内页码；失败文件不会被伪造成已索引。",
-                "违约责任、合同解除、付款、交付按页面关键词归类。",
-                "命中不等于法律结论，高风险页必须人工核对原文。",
-                "观察只读取已保存的页码和原文，不新增外发资料。",
-            ],
-        }
-    if tool == "finish":
-        high = sum(1 for hit in result.get("hits", []) if hit.get("risk") == "high")
-        return {
-            "tool": tool,
-            "summary": f"{result.get('file_summary', {}).get('total', 0)} 个文件 / {int(result.get('page_count') or 0)} 页，{len(result.get('hits', []))} 条命中，{high} 条高风险。",
-            "status": "needs_attention" if high or not result.get("hits") else "healthy",
-        }
-    raise ValueError(f"未登记的工具：{tool}")
-
-
-def local_observe(record: dict[str, Any]) -> dict[str, Any]:
-    steps = []
-    first = run_tool(record, "list_hits")
-    steps.append({"tool": "list_hits", "args": {}, "result": first, "reason": "先确认当前命中与页码"})
-    if first["count"]:
-        page = first["hits"][0]["page"]
-        detail = run_tool(record, "page_detail", {"page": page})
-        steps.append(
-            {
-                "tool": "page_detail",
-                "args": {"page": page},
-                "result": detail,
-                "reason": "按 list_hits 的实际结果读取首个命中页原文",
-            }
-        )
-        branch = "hits"
-    else:
-        branch = "clean"
-    policy = run_tool(record, "search_policy")
-    steps.append({"tool": "search_policy", "args": {}, "result": policy, "reason": "核对检索与页码规则"})
-    finish = run_tool(record, "finish")
-    steps.append({"tool": "finish", "args": {}, "result": finish, "reason": "已获得足够信息，结束观察"})
-    return {
-        "title": "观察结论",
-        "branch": branch,
-        "summary": finish["summary"],
-        "steps": steps,
-        "status": finish["status"],
-    }
-
-
 def _valid_pages(record: dict[str, Any]) -> set[int]:
     return {int(item.get("page", 0)) for item in record["result"].get("pages", [])}
+
+
+def _candidate_hits(record: dict[str, Any]) -> list[dict[str, Any]]:
+    return [dict(hit) for hit in record["result"].get("hits", [])]
 
 
 def _page_meta(record: dict[str, Any], page: int) -> dict[str, Any]:
@@ -989,41 +820,84 @@ def validate_model_output(capability: str, payload: dict[str, Any], record: dict
         verdict = str(payload.get("verdict", "")).strip()
         risk = str(payload.get("risk", "")).strip()
         if verdict not in {"usable", "needs_review", "blocked"}:
-            raise ValueError("判断结果 verdict 不在允许范围")
+            raise ValueError("路由判断 verdict 不在允许范围")
         if risk not in {"low", "medium", "high"}:
-            raise ValueError("判断结果 risk 不在允许范围")
+            raise ValueError("路由判断 risk 不在允许范围")
         try:
             confidence = float(payload.get("confidence", 0))
         except (TypeError, ValueError) as exc:
-            raise ValueError("判断结果 confidence 不是数字") from exc
+            raise ValueError("路由判断 confidence 不是数字") from exc
+        summary = _text(payload.get("summary", ""), "路由摘要", 300)
+        candidates = _candidate_hits(record)
+        candidate_pages = {int(hit["page"]) for hit in candidates}
+        hit_by_page = {int(hit["page"]): hit for hit in candidates}
         findings = payload.get("findings", [])
         if not isinstance(findings, list) or len(findings) > 10:
-            raise ValueError("判断结果 findings 必须是至多 10 条的数组")
+            raise ValueError("路由结果 findings 必须是至多 10 条的数组")
         clean_findings = []
+        selected_pages: set[int] = set()
         for item in findings:
             if not isinstance(item, dict):
-                raise ValueError("判断结果 finding 必须是对象")
+                raise ValueError("路由结果 finding 必须是对象")
             page = _page_number(item.get("page"))
             if page not in pages:
-                raise ValueError(f"判断结果引用了不存在的页码：{page}")
+                raise ValueError(f"路由结果引用了不存在的页码：{page}")
+            if page not in candidate_pages:
+                raise ValueError(f"路由结果只能从当前候选命中中选页：{page}")
+            if page in selected_pages:
+                raise ValueError(f"路由结果重复选择了第 {page} 页")
+            selected_pages.add(page)
+            hit = hit_by_page[page]
             clean_findings.append(
                 {
                     "page": page,
                     **_page_meta(record, page),
-                    "clause_id": str(item.get("clause_id", f"P{page}"))[:32],
-                    "finding": _text(item.get("finding", ""), "判断说明", 500),
-                    "source_ref": str(item.get("source_ref", f"P{page}"))[:32],
+                    "clause_id": str(hit.get("clause_id", f"P{page}"))[:32],
+                    "finding": _text(item.get("finding", ""), "路由说明", 500),
+                    "source_ref": str(hit.get("source_ref", f"P{page}"))[:32],
+                    "clause_type": hit.get("clause_type"),
+                    "risk": hit.get("risk"),
                 }
             )
+        excluded = payload.get("excluded", [])
+        if not isinstance(excluded, list) or len(excluded) > len(candidates):
+            raise ValueError("路由结果 excluded 必须是候选命中范围内的数组")
+        clean_excluded = []
+        excluded_pages: set[int] = set()
+        for item in excluded:
+            if not isinstance(item, dict):
+                raise ValueError("路由结果 excluded 项必须是对象")
+            page = _page_number(item.get("page"))
+            if page not in candidate_pages:
+                raise ValueError(f"舍弃项只能来自当前候选命中：{page}")
+            if page in selected_pages:
+                raise ValueError(f"第 {page} 页不能同时入选和舍弃")
+            if page in excluded_pages:
+                raise ValueError(f"舍弃项重复：第 {page} 页")
+            excluded_pages.add(page)
+            hit = hit_by_page[page]
+            clean_excluded.append(
+                {
+                    "page": page,
+                    **_page_meta(record, page),
+                    "clause_id": str(hit.get("clause_id", f"P{page}"))[:32],
+                    "source_ref": str(hit.get("source_ref", f"P{page}"))[:32],
+                    "reason": _text(item.get("reason", ""), "舍弃理由", 200),
+                }
+            )
+        if selected_pages | excluded_pages != candidate_pages:
+            raise ValueError("路由结果必须覆盖全部候选命中：入选或说明舍弃理由")
         missing = payload.get("missing", [])
         if not isinstance(missing, list) or not all(isinstance(item, str) for item in missing):
-            raise ValueError("判断结果 missing 必须是字符串数组")
+            raise ValueError("路由结果 missing 必须是字符串数组")
         return {
-            "title": title or "违约条款判断",
+            "title": title or "违约条款模型路由",
             "verdict": verdict,
             "risk": risk,
             "confidence": round(max(0.0, min(1.0, confidence)), 2),
+            "summary": summary,
             "findings": clean_findings,
+            "excluded": clean_excluded,
             "missing": missing[:10],
             "next_action": str(payload.get("next_action", ""))[:500],
             "body": str(payload.get("body", ""))[:1000],
@@ -1072,6 +946,47 @@ def validate_model_output(capability: str, payload: dict[str, Any], record: dict
     raise ValueError("未知模型能力")
 
 
+def apply_review(
+    result: dict[str, Any],
+    review: dict[str, Any],
+    *,
+    provider: str,
+    model: str,
+    run_id: str,
+) -> dict[str, Any]:
+    """Bind a validated model route to the official record in one copy."""
+    clean = json.loads(json.dumps(result, ensure_ascii=False))
+    bound = dict(review)
+    bound["provider"] = provider
+    bound["model"] = model
+    bound["run_id"] = run_id
+    bound["candidates_digest"] = clean.get("candidates_digest")
+    bound["plan_digest"] = digest(
+        {
+            "selected": [item["page"] for item in review.get("findings", [])],
+            "excluded": [
+                {"page": item["page"], "reason": item["reason"]}
+                for item in review.get("excluded", [])
+            ],
+            "verdict": review.get("verdict"),
+            "risk": review.get("risk"),
+            "summary": review.get("summary"),
+        }
+    )
+    bound["review_digest"] = digest({key: value for key, value in bound.items() if key != "review_digest"})
+    clean["review"] = bound
+    clean["model_routed"] = True
+    clean["review_run_id"] = run_id
+    clean["status"] = "routed" if review.get("findings") else "needs_review"
+    clean["summary"] = (
+        f"{clean.get('title')}: {clean.get('file_summary', {}).get('total', 0)} 个文件 / "
+        f"{int(clean.get('page_count') or 0)} 页；模型正式路由 {len(review.get('findings', []))} 页，"
+        f"说明舍弃 {len(review.get('excluded', []))} 条候选"
+    )
+    clean["checks"] = _checks(clean)
+    return clean
+
+
 def demo() -> dict[str, Any]:
     created = create(
         {
@@ -1084,5 +999,5 @@ def demo() -> dict[str, Any]:
     return {
         "created": created,
         "action": act({"result": created}, "search", {"query": "解除 终止"}),
-        "judge": local_output("judge", {"id": "demo", "result": created}, [{"id": "demo", "result": created}]),
+        "core_path": "BYOK 模型路由判断；规则只建立页级索引和候选命中，不生成正式判断",
     }

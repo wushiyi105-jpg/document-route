@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "document-route"
-version = "0.3.0"
-description = "供应商合同汇编的违约条款定位、四项模型能力与逐次确认工作台"
+version = "0.4.0"
+description = "供应商合同汇编的违约条款定位、BYOK 模型路由与逐次确认工作台"
 readme = "README.md"
 license = {file = "LICENSE"}
 requires-python = ">=3.10"

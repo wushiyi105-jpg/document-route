@@ -1,9 +1,11 @@
 """CI-only browser evidence for Document Route.
 
-Starts the real HTTP handler with a temporary SQLite database, creates seeded
-contract sets, runs local judge/explain/generate, then drives a synthetic
-OpenAI-compatible model through hit and clean observation branches. No real key,
-model, customer data or outbound network is used.
+Starts the real HTTP handler with a temporary SQLite database, proves local
+rules refuse to fabricate an official route, then drives two distinct valid
+BYOK model plans through the synthetic OpenAI-compatible model. It also covers
+the clean no-candidate route, routed explain/generate/observe, batch retry,
+export and drift blocking. No real key, model, customer data or outbound
+network is used.
 """
 from __future__ import annotations
 
@@ -21,7 +23,7 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-from app import __version__, server
+from app import __version__, domain, server
 from app.store import Store
 
 
@@ -72,37 +74,58 @@ class SyntheticModel(BaseHTTPRequestHandler):
                 content = {"action": "finish", "args": {}, "reason": "工具结果已足够，结束观察"}
         elif capability == "judge":
             hits = record.get("hits", [])
+            selected = []
+            excluded = []
+            if hits:
+                ordered = sorted(hits, key=lambda item: int(item["page"]))
+                target = ordered[0] if int(record.get("version", 0)) % 2 == 0 else ordered[-1]
+                for hit in ordered:
+                    if hit is target:
+                        selected.append(
+                            {
+                                "page": hit["page"],
+                                "clause_id": hit.get("clause_id", f"P{hit['page']}"),
+                                "finding": f"第 {hit['page']} 页命中{hit.get('clause_type')}，模型选定为正式复核页。",
+                                "source_ref": hit.get("source_ref", f"P{hit['page']}"),
+                            }
+                        )
+                    else:
+                        excluded.append(
+                            {
+                                "page": hit["page"],
+                                "reason": "该候选只作线索，本次不进入正式复核页。",
+                            }
+                        )
             content = {
-                "title": "违约条款判断",
+                "title": "违约条款模型路由",
                 "verdict": "needs_review" if hits else "blocked",
-                "risk": "high" if hits else "high",
+                "risk": "high" if hits else "medium",
                 "confidence": 0.84,
-                "findings": [
-                    {
-                        "page": hit["page"],
-                        "clause_id": hit.get("clause_id", f"P{hit['page']}"),
-                        "finding": f"第 {hit['page']} 页命中{hit.get('clause_type')}，需人工核对原文。",
-                        "source_ref": hit.get("source_ref", f"P{hit['page']}"),
-                    }
-                    for hit in hits[:5]
-                ],
-                "missing": [] if hits else ["当前检索词没有命中，需要换词或补页。"],
-                "next_action": "核对高风险页与相邻页。",
+                "summary": f"模型从 {len(hits)} 条候选命中中选定 {len(selected)} 页正式复核。",
+                "findings": selected,
+                "excluded": excluded,
+                "missing": [] if hits else ["当前检索词没有候选命中，不能据此断言合同不存在相关条款。"],
+                "next_action": "核对正式复核页原文、金额与期限。",
             }
         elif capability == "explain":
-            hits = record.get("hits", [])
+            review = record.get("review") or {}
+            findings = review.get("findings", [])
             content = {
-                "title": "为什么这些页被定位",
-                "body": "按页码和检索词定位：" + "、".join(f"第 {hit['page']} 页" for hit in hits),
-                "citations": [hit["page"] for hit in hits[:10]],
+                "title": "为什么这些页被正式复核",
+                "body": "模型路由选定的正式复核页：" + "、".join(f"第 {item['page']} 页" for item in findings),
+                "citations": [item["page"] for item in findings[:10]],
                 "uncertainties": ["关键词命中不等于法律结论。"],
             }
         else:
-            hits = record.get("hits", [])
+            review = record.get("review") or {}
+            findings = review.get("findings", [])
+            body = "# 违约条款定位说明\n\n" + "\n".join(
+                f"- 第 {item['page']} 页：{item.get('finding', '')}" for item in findings
+            )
             content = {
                 "title": "违约条款定位说明",
-                "body": "# 违约条款定位说明\n\n" + "\n".join(f"- 第 {hit['page']} 页：{hit.get('snippet')}" for hit in hits),
-                "suggestions": [{"page": hit["page"], "text": "核对原文与期限。"} for hit in hits[:5]],
+                "body": body,
+                "suggestions": [{"page": item["page"], "text": "核对原文与期限。"} for item in findings[:5]],
                 "editable": True,
             }
         self._json(
@@ -224,6 +247,14 @@ def main() -> None:
                 "query": "惩罚性赔偿",
             }
         )
+        draft = create(
+            {
+                "title": "待模型路由草稿",
+                "supplier": "草稿供应商",
+                "pages": "第 1 页 交付周期为 15 日。\n---\n第 2 页 逾期交付应承担违约责任。",
+                "query": "违约",
+            }
+        )
         create(
             {
                 "title": "键盘录入合同",
@@ -248,17 +279,27 @@ def main() -> None:
                 "daily_limit": "40",
             }
         )
-        runs = {}
-        for capability in ("judge", "explain", "generate"):
-            status, location, body = post(port, f"/app/sets/{dirty}/ai/{capability}", {})
-            if status != 303:
-                raise AssertionError(f"{capability} failed: {status} {body[:200]}")
-            runs[capability] = location.rsplit("/", 1)[-1]
-        if not store.get_run(runs["generate"]):
-            raise AssertionError("generate run missing")
-        status, _, _ = post(port, f"/app/sets/{dirty}/memo", {"memo": "第 2 页违约金与第 4 页全部损失条款需法务复核。"})
-        if status != 303:
-            raise AssertionError("memo save failed")
+        local_calls_before = SyntheticModel.calls
+        local_runs_before = len(store.list_runs(dirty))
+        local_sets_before = len(store.list(domain.KIND, 500))
+        status, _, body = post(port, f"/app/sets/{dirty}/ai/judge", {})
+        if status != 400 or "本地规则" not in body:
+            raise AssertionError(f"local judge was not refused: {status} {body[:200]}")
+        local_refused = {
+            "http_status": status,
+            "page_has_refusal": "本地规则" in body,
+            "model_calls_before": local_calls_before,
+            "model_calls_after": SyntheticModel.calls,
+            "runs_before": local_runs_before,
+            "runs_after": len(store.list_runs(dirty)),
+            "sets_before": local_sets_before,
+            "sets_after": len(store.list(domain.KIND, 500)),
+            "record_status": store.get(dirty)["result"]["status"],
+        }
+        if SyntheticModel.calls != local_calls_before:
+            raise AssertionError("local refusal sent a model request")
+        if len(store.list_runs(dirty)) != local_runs_before:
+            raise AssertionError("local refusal wrote an AI run")
 
         store.save_settings(
             {
@@ -271,26 +312,40 @@ def main() -> None:
             },
             api_key="sk-synthetic-ui",
         )
-        status, location, body = post(port, f"/app/sets/{dirty}/ai/observe", {})
-        if status != 303:
-            raise AssertionError(f"observe preview failed: {status} {body[:200]}")
-        pending_one = location.rsplit("/", 1)[-1]
-        status, location, body = post(port, f"/app/ai/pending/{pending_one}/confirm", {"record_id": dirty})
-        if status != 303:
-            raise AssertionError(f"observe first step failed: {status} {body[:200]}")
-        pending_two = location.rsplit("/", 1)[-1]
-        calls_after_first = SyntheticModel.calls
-        status, location, _ = post(port, f"/app/ai/pending/{pending_one}/recover", {})
-        if status != 303 or location != f"/app/ai/pending/{pending_two}":
-            raise AssertionError("completed step did not recover to the same next pending")
-        if SyntheticModel.calls != calls_after_first:
-            raise AssertionError("recovering a completed step sent another model request")
-        recovery = {
-            "from_pending": pending_one,
-            "to_pending": pending_two,
-            "model_calls_before": calls_after_first,
+        gate_calls_before = SyntheticModel.calls
+        status, _, body = post(port, f"/app/sets/{draft}/ai/explain", {})
+        if status != 400 or "模型路由" not in body:
+            raise AssertionError(f"pre-route explain was not refused: {status} {body[:200]}")
+        route_gate = {
+            "http_status": status,
+            "model_calls_before": gate_calls_before,
             "model_calls_after": SyntheticModel.calls,
+            "record_status": store.get(draft)["result"]["status"],
         }
+        if SyntheticModel.calls != gate_calls_before:
+            raise AssertionError("pre-route capability gate sent a model request")
+
+        def confirm(pending_id: str, record_id: str) -> str:
+            status, location, body = post(port, f"/app/ai/pending/{pending_id}/confirm", {"record_id": record_id})
+            if status != 303:
+                raise AssertionError(f"confirm failed: {status} {body[:200]}")
+            return location
+
+        def route_judge(record_id: str) -> str:
+            status, location, body = post(port, f"/app/sets/{record_id}/ai/judge", {})
+            if status != 303:
+                raise AssertionError(f"judge preview failed: {status} {body[:200]}")
+            pending_id = location.rsplit("/", 1)[-1]
+            run_location = confirm(pending_id, record_id)
+            if not run_location.startswith("/app/ai/runs/"):
+                raise AssertionError(f"judge did not finish into a run: {run_location}")
+            return run_location.rsplit("/", 1)[-1]
+
+        clean_route_run = route_judge(clean)
+        if store.get(clean)["result"]["status"] != "needs_review":
+            raise AssertionError("empty-candidate clean route did not become needs_review")
+        if store.get(clean)["result"]["model_routed"] is not True:
+            raise AssertionError("empty-candidate clean route was not marked model_routed")
 
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch()
@@ -298,26 +353,88 @@ def main() -> None:
             capture(page, base, "/", "01-landing-1280.png", out, 1280, manifest)
             capture(page, base, "/app", "02-workbench-1280.png", out, 1280, manifest)
             capture(page, base, "/app/sets/new", "03-new-set-1280.png", out, 1280, manifest)
-            capture(page, base, f"/app/sets/{dirty}", "04-set-detail-1280.png", out, 1280, manifest)
-            capture(page, base, f"/app/sets/{dirty}", "05-set-detail-768.png", out, 768, manifest)
-            capture(page, base, f"/app/sets/{dirty}", "06-set-detail-390.png", out, 390, manifest)
-            capture(page, base, f"/app/sets/{dirty}", "07-set-detail-360.png", out, 360, manifest)
-            capture(page, base, "/app/settings/ai", "08-settings-1280.png", out, 1280, manifest)
-            capture(page, base, f"/app/ai/pending/{pending_two}", "09-pending-step-1280.png", out, 1280, manifest)
-            capture(page, base, f"/app/ai/pending/{pending_two}", "10-pending-step-390.png", out, 390, manifest)
+            capture(page, base, f"/app/sets/{draft}", "04-draft-detail-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/sets/{draft}", "05-draft-detail-390.png", out, 390, manifest)
+            capture(page, base, f"/app/sets/{dirty}", "06-dirty-draft-1280.png", out, 1280, manifest)
+            capture(page, base, "/app/settings/ai", "07-settings-1280.png", out, 1280, manifest)
 
-            status, location, body = post(port, f"/app/ai/pending/{pending_two}/confirm", {"record_id": dirty})
+            runs = {}
+            status, location, body = post(port, f"/app/sets/{dirty}/ai/judge", {})
             if status != 303:
-                raise AssertionError(f"observe second step failed: {status} {body[:200]}")
-            pending_three = location.rsplit("/", 1)[-1]
-            status, location, body = post(port, f"/app/ai/pending/{pending_three}/confirm", {"record_id": dirty})
+                raise AssertionError(f"core judge preview failed: {status} {body[:200]}")
+            pending_first = location.rsplit("/", 1)[-1]
+            capture(page, base, f"/app/ai/pending/{pending_first}", "08-core-pending-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/ai/pending/{pending_first}", "09-core-pending-390.png", out, 390, manifest)
+            run_location = confirm(pending_first, dirty)
+            if not run_location.startswith("/app/ai/runs/"):
+                raise AssertionError(f"core judge did not finish into a run: {run_location}")
+            runs["judge"] = run_location.rsplit("/", 1)[-1]
+            first_record = store.get(dirty)
+            if first_record["result"]["status"] != "routed":
+                raise AssertionError("first model route did not mark the record routed")
+            first_review = first_record["result"]["review"]
+            first_digest = first_review["plan_digest"]
+            capture(page, base, f"/app/sets/{dirty}", "10-core-routed-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/sets/{dirty}", "11-core-routed-768.png", out, 768, manifest)
+            capture(page, base, f"/app/sets/{dirty}", "12-core-routed-390.png", out, 390, manifest)
+            capture(page, base, f"/app/sets/{dirty}", "13-core-routed-360.png", out, 360, manifest)
+            capture(page, base, f"/app/ai/runs/{runs['judge']}", "14-core-route-run-1280.png", out, 1280, manifest)
+
+            status, location, body = post(port, f"/app/sets/{dirty}/ai/judge", {})
             if status != 303:
-                raise AssertionError(f"observe third step failed: {status} {body[:200]}")
-            pending_four = location.rsplit("/", 1)[-1]
-            status, location, body = post(port, f"/app/ai/pending/{pending_four}/confirm", {"record_id": dirty})
+                raise AssertionError(f"second judge preview failed: {status} {body[:200]}")
+            pending_second = location.rsplit("/", 1)[-1]
+            capture(page, base, f"/app/ai/pending/{pending_second}", "15-second-pending-1280.png", out, 1280, manifest)
+            run_location = confirm(pending_second, dirty)
+            if not run_location.startswith("/app/ai/runs/"):
+                raise AssertionError(f"second judge did not finish into a run: {run_location}")
+            runs["judge2"] = run_location.rsplit("/", 1)[-1]
+            second_record = store.get(dirty)
+            second_review = second_record["result"]["review"]
+            if second_review["plan_digest"] == first_digest:
+                raise AssertionError("two valid model plans produced the same official plan digest")
+            capture(page, base, f"/app/sets/{dirty}", "16-second-routed-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/ai/runs/{runs['judge2']}", "17-second-route-run-1280.png", out, 1280, manifest)
+
+            for capability in ("explain", "generate"):
+                status, location, body = post(port, f"/app/sets/{dirty}/ai/{capability}", {})
+                if status != 303:
+                    raise AssertionError(f"{capability} failed: {status} {body[:200]}")
+                runs[capability] = location.rsplit("/", 1)[-1]
+            capture(page, base, f"/app/ai/runs/{runs['explain']}", "18-explain-run-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/ai/runs/{runs['generate']}", "19-generate-run-1280.png", out, 1280, manifest)
+            status, _, _ = post(port, f"/app/sets/{dirty}/memo", {"memo": "第 4 页全部损失赔偿条款需法务复核。"})
             if status != 303:
-                raise AssertionError(f"observe finish failed: {status} {body[:200]}")
-            runs["observe"] = location.rsplit("/", 1)[-1]
+                raise AssertionError("memo save after model route failed")
+
+            status, location, body = post(port, f"/app/sets/{dirty}/ai/observe", {})
+            if status != 303:
+                raise AssertionError(f"observe preview failed: {status} {body[:200]}")
+            pending_one = location.rsplit("/", 1)[-1]
+            capture(page, base, f"/app/ai/pending/{pending_one}", "20-observe-pending-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/ai/pending/{pending_one}", "21-observe-pending-390.png", out, 390, manifest)
+            status, location, body = post(port, f"/app/ai/pending/{pending_one}/confirm", {"record_id": dirty})
+            if status != 303:
+                raise AssertionError(f"observe first step failed: {status} {body[:200]}")
+            pending_two = location.rsplit("/", 1)[-1]
+            calls_after_first = SyntheticModel.calls
+            status, location, _ = post(port, f"/app/ai/pending/{pending_one}/recover", {})
+            if status != 303 or location != f"/app/ai/pending/{pending_two}":
+                raise AssertionError("completed step did not recover to the same next pending")
+            if SyntheticModel.calls != calls_after_first:
+                raise AssertionError("recovering a completed step sent another model request")
+            recovery = {
+                "from_pending": pending_one,
+                "to_pending": pending_two,
+                "model_calls_before": calls_after_first,
+                "model_calls_after": SyntheticModel.calls,
+            }
+            for _ in range(3):
+                status, location, body = post(port, f"/app/ai/pending/{pending_two}/confirm", {"record_id": dirty})
+                if status != 303:
+                    raise AssertionError(f"observe step failed: {status} {body[:200]}")
+                pending_two = location.rsplit("/", 1)[-1]
+            runs["observe"] = pending_two
 
             status, location, body = post(port, f"/app/sets/{clean}/ai/observe", {})
             if status != 303:
@@ -336,13 +453,13 @@ def main() -> None:
             if clean_steps != ["list_hits", "search_policy", "finish"]:
                 raise AssertionError(f"unexpected clean branch: {clean_steps}")
 
-            capture(page, base, "/app/ai", "11-ai-audit-1280.png", out, 1280, manifest)
-            capture(page, base, f"/app/ai/runs/{runs['observe']}", "12-observe-run-1280.png", out, 1280, manifest)
-            capture(page, base, f"/app/ai/runs/{runs['judge']}", "13-judge-run-1280.png", out, 1280, manifest)
-            capture(page, base, "/app/sets", "14-sets-list-1280.png", out, 1280, manifest)
-            capture(page, base, f"/app/ai/runs/{runs['observe_clean']}", "15-observe-clean-1280.png", out, 1280, manifest)
-            capture(page, base, "/app", "16-workbench-390.png", out, 390, manifest)
-            capture(page, base, "/app/sets/new", "17-new-set-390.png", out, 390, manifest)
+            capture(page, base, f"/app/ai/runs/{clean_route_run}", "22-clean-route-run-1280.png", out, 1280, manifest)
+            capture(page, base, "/app/ai", "23-ai-audit-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/ai/runs/{runs['observe']}", "24-observe-run-1280.png", out, 1280, manifest)
+            capture(page, base, "/app/sets", "25-sets-list-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/ai/runs/{runs['observe_clean']}", "26-observe-clean-1280.png", out, 1280, manifest)
+            capture(page, base, "/app", "27-workbench-390.png", out, 390, manifest)
+            capture(page, base, "/app/sets/new", "28-new-set-390.png", out, 390, manifest)
 
             page.set_viewport_size({"width": 1280, "height": 900})
             page.goto(base + "/app/sets/new", wait_until="networkidle")
@@ -355,7 +472,7 @@ def main() -> None:
             page.locator("#pages").focus()
             page.keyboard.type("第 1 页 逾期交付构成违约。")
             page.locator("#title").focus()
-            keyboard_target = out / "18-keyboard-form-1280.png"
+            keyboard_target = out / "29-keyboard-form-1280.png"
             page.screenshot(path=str(keyboard_target), full_page=True)
             keyboard_data = keyboard_target.read_bytes()
             keyboard_width, keyboard_height = png_size(keyboard_data)
@@ -374,7 +491,7 @@ def main() -> None:
             page.keyboard.press("Enter")
             page.wait_for_url(re.compile(r"/app/sets/[a-f0-9]{12}$"), timeout=15000)
             keyboard_run = page.url.rsplit("/", 1)[-1]
-            capture(page, base, f"/app/sets/{keyboard_run}", "19-keyboard-created-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/sets/{keyboard_run}", "30-keyboard-created-1280.png", out, 1280, manifest)
 
             page.set_viewport_size({"width": 1280, "height": 900})
             page.goto(base + "/app/sets/new", wait_until="networkidle")
@@ -389,7 +506,7 @@ def main() -> None:
                     {"name": "扫描件.pdf", "mimeType": "application/pdf", "buffer": b"%PDF-1.7 synthetic"},
                 ]
             )
-            batch_form_target = out / "23-batch-import-form-1280.png"
+            batch_form_target = out / "31-batch-import-form-1280.png"
             page.screenshot(path=str(batch_form_target), full_page=True)
             batch_form_data = batch_form_target.read_bytes()
             batch_form_width, batch_form_height = png_size(batch_form_data)
@@ -414,8 +531,8 @@ def main() -> None:
                 raise AssertionError("batch file identities are not stable")
             if initial_batch["files"][0]["name"] != initial_batch["files"][1]["name"]:
                 raise AssertionError("same-name files were not preserved independently")
-            capture(page, base, f"/app/sets/{batch_record}", "24-batch-queue-1280.png", out, 1280, manifest)
-            capture(page, base, f"/app/sets/{batch_record}", "25-batch-queue-390.png", out, 390, manifest)
+            capture(page, base, f"/app/sets/{batch_record}", "32-batch-queue-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/sets/{batch_record}", "33-batch-queue-390.png", out, 390, manifest)
 
             retry_three = page.locator('form[action$="/retry"]').filter(
                 has=page.locator('input[name="file_id"][value="f3"]')
@@ -438,12 +555,12 @@ def main() -> None:
                 raise AssertionError(f"batch retry did not clear failures: {retried_batch['file_summary']}")
             if {hit["file_id"] for hit in retried_batch["hits"]} != {"f1", "f2", "f3", "f4"}:
                 raise AssertionError("retried files do not contribute hits")
-            capture(page, base, f"/app/sets/{batch_record}", "26-batch-retried-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/sets/{batch_record}", "34-batch-retried-1280.png", out, 1280, manifest)
             capture(
                 page,
                 base,
                 f"/app/sets/{batch_record}/export?inline=1",
-                "27-batch-export-390.png",
+                "35-batch-export-390.png",
                 out,
                 390,
                 manifest,
@@ -453,7 +570,7 @@ def main() -> None:
                 page,
                 base,
                 f"/app/sets/{dirty}/export?inline=1",
-                "28-export-390.png",
+                "36-export-390.png",
                 out,
                 390,
                 manifest,
@@ -464,7 +581,7 @@ def main() -> None:
             if status != 303:
                 raise AssertionError(f"drift preview failed: {status} {body[:200]}")
             drift_pending = location.rsplit("/", 1)[-1]
-            capture(page, base, f"/app/ai/pending/{drift_pending}", "29-pending-frozen-target-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/ai/pending/{drift_pending}", "37-pending-frozen-target-1280.png", out, 1280, manifest)
             calls_before_drift = SyntheticModel.calls
             status, _, body = post(
                 port,
@@ -488,7 +605,7 @@ def main() -> None:
             drift_record = store.get_pending(drift_pending)
             if not drift_record or drift_record["status"] != "error":
                 raise AssertionError("drift confirmation did not become an error state")
-            capture(page, base, f"/app/ai/pending/{drift_pending}", "30-drift-blocked-1280.png", out, 1280, manifest)
+            capture(page, base, f"/app/ai/pending/{drift_pending}", "38-drift-blocked-1280.png", out, 1280, manifest)
             browser.close()
 
         status, data = get(port, f"/app/sets/{dirty}/export")
@@ -499,6 +616,10 @@ def main() -> None:
         exported = json.loads(data)
         if b"sk-" in data:
             raise AssertionError("export leaked a key-like string")
+        if exported["exported_record"]["result"].get("model_routed") is not True:
+            raise AssertionError("exported core record is not model-routed")
+        if not exported["exported_record"]["result"].get("review"):
+            raise AssertionError("exported core record has no formal review")
         manifest.append(
             {
                 "file": export.name,
@@ -549,6 +670,35 @@ def main() -> None:
             },
             "runs": runs,
             "recovery": recovery,
+            "local_refused": local_refused,
+            "route_gate": route_gate,
+            "core_route": {
+                "initial": {
+                    "selected": [item["page"] for item in first_review["findings"]],
+                    "excluded": [item["page"] for item in first_review["excluded"]],
+                    "run_id": runs["judge"],
+                    "plan_digest": first_digest,
+                    "record_version": first_record["version"],
+                },
+                "second": {
+                    "selected": [item["page"] for item in second_review["findings"]],
+                    "excluded": [item["page"] for item in second_review["excluded"]],
+                    "run_id": runs["judge2"],
+                    "plan_digest": second_review["plan_digest"],
+                    "record_version": second_record["version"],
+                },
+                "plan_digest_differs": first_digest != second_review["plan_digest"],
+                "final_status": store.get(dirty)["result"]["status"],
+                "final_model_routed": store.get(dirty)["result"]["model_routed"],
+                "final_review_run_id": store.get(dirty)["result"]["review_run_id"],
+            },
+            "clean_route": {
+                "selected": [item["page"] for item in store.get(clean)["result"]["review"]["findings"]],
+                "excluded": [item["page"] for item in store.get(clean)["result"]["review"]["excluded"]],
+                "status": store.get(clean)["result"]["status"],
+                "model_routed": store.get(clean)["result"]["model_routed"],
+                "run_id": clean_route_run,
+            },
             "observe_branches": {
                 "hits": {"tools": dirty_steps, "run_id": runs["observe"]},
                 "clean": {"tools": clean_steps, "run_id": runs["observe_clean"]},

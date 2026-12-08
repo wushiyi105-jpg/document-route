@@ -60,7 +60,7 @@ def complete(
         headers={
             "Content-Type": "application/json",
             "Authorization": f"Bearer {api_key}",
-            "User-Agent": "document-route/0.3.0",
+            "User-Agent": "document-route/0.4.0",
         },
     )
     started = time.monotonic()
@@ -98,4 +98,3 @@ def complete(
         output_tokens=max(0, int(usage.get("completion_tokens") or 0)),
         latency_ms=latency_ms,
     )
-

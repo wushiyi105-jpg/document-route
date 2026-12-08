@@ -82,7 +82,23 @@ jobs:
           import json
           from pathlib import Path
           m = json.loads(Path("ui-evidence/manifest.json").read_text(encoding="utf-8"))
-          assert m["version"] == "0.3.0"
+          assert m["version"] == "0.4.0"
+          assert m["local_refused"]["http_status"] == 400
+          assert m["local_refused"]["runs_before"] == m["local_refused"]["runs_after"]
+          assert m["local_refused"]["model_calls_before"] == m["local_refused"]["model_calls_after"]
+          assert m["route_gate"]["http_status"] == 400
+          assert m["route_gate"]["model_calls_before"] == m["route_gate"]["model_calls_after"]
+          assert m["core_route"]["initial"]["selected"] == [2], m["core_route"]
+          assert m["core_route"]["initial"]["excluded"] == [4], m["core_route"]
+          assert m["core_route"]["second"]["selected"] == [4], m["core_route"]
+          assert m["core_route"]["second"]["excluded"] == [2], m["core_route"]
+          assert m["core_route"]["plan_digest_differs"] is True
+          assert m["core_route"]["final_status"] == "routed"
+          assert m["core_route"]["final_model_routed"] is True
+          assert m["clean_route"]["status"] == "needs_review"
+          assert m["clean_route"]["model_routed"] is True
+          assert m["clean_route"]["selected"] == []
+          assert len(m["files"]) >= 36
           assert m["horizontal_overflow"] is False
           assert m["real_model_sent"] is False
           assert m["synthetic_model_calls"] > 0
@@ -94,7 +110,7 @@ jobs:
           assert m["observe_branches"]["hits"]["tools"] == ["list_hits", "page_detail", "search_policy", "finish"], m["observe_branches"]
           assert m["observe_branches"]["clean"]["tools"] == ["list_hits", "search_policy", "finish"], m["observe_branches"]
           assert m["observe_confirmations"] == {"hits": 4, "clean": 3, "recovery_no_resend": True}
-          assert len(m["files"]) >= 29
+          assert len(m["files"]) >= 36
           assert m["batch_import"]["same_name_files"] is True, m["batch_import"]
           assert m["batch_import"]["initial_file_summary"]["failed"] == 2, m["batch_import"]
           assert m["batch_import"]["retried_file_summary"]["failed"] == 0, m["batch_import"]

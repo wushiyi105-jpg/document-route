@@ -118,6 +118,9 @@ def export_payload(store: Store, record: dict[str, Any]) -> dict[str, Any]:
         ],
         "key_material_included": False,
         "document_text_included": True,
+        "model_routed": bool(record["result"].get("review")),
+        "review_run_id": record["result"].get("review_run_id"),
+        "candidates_digest": record["result"].get("candidates_digest"),
     }
 
 
