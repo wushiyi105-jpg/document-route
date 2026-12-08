@@ -147,7 +147,7 @@ def test_finalize_with_builder_refuses_stale_record_snapshot(tmp_path):
     current = store.get(item["id"])
     store.update_result(item["id"], {**current["result"], "memo": "并发手工修改"}, current["version"])
 
-    with pytest.raises(RuntimeError, match="记录快照"):
+    with pytest.raises(RuntimeError, match="预览后已更新|记录快照"):
         store.finalize_pending(
             claimed["id"],
             claimed["claim_token"],

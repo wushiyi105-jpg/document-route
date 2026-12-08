@@ -48,7 +48,7 @@ p.lead{font-size:18px;color:var(--muted);max-width:65ch}
 .muted{color:var(--muted)}
 .small{font-size:13px}
 .tiny{font-size:12px}
-.mono{font-family:"Cascadia Code","SFMono-Regular",Consolas,monospace}
+.mono{font-family:"Cascadia Code","SFMono-Regular",Consolas,monospace;overflow-wrap:anywhere;word-break:break-all}
 .chip{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);border-radius:999px;padding:3px 10px;font-size:12px;background:#fff;color:var(--muted);white-space:nowrap}
 .chip.ok{background:var(--green-soft);border-color:#b9d5c6;color:var(--green)}
 .chip.warn{background:var(--gold-soft);border-color:#e5d0a6;color:#7b5615}
